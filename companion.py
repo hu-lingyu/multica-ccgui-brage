@@ -65,6 +65,9 @@ def shutil_which(name: str) -> str | None:
 
 
 def detect_cli() -> str:
+    override = os.environ.get("MULTICA_CLI_PATH")
+    if override and os.path.isfile(override):
+        return override
     for cand in DEFAULT_CLI_CANDIDATES:
         if os.path.isfile(cand):
             return cand
@@ -72,7 +75,8 @@ def detect_cli() -> str:
     if found:
         return found
     raise RuntimeError(
-        "multica CLI not found. Install Multica Desktop, or put multica.exe on PATH."
+        "multica CLI not found. Install Multica Desktop, put multica.exe on PATH, "
+        "or set MULTICA_CLI_PATH to its location."
     )
 
 

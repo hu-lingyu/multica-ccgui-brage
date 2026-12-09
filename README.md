@@ -79,3 +79,4 @@ python companion.py serve
 - manifest 只申请 `issues:read`（浏览运行所需）+ `net:127.0.0.1`（仅允许连本机 companion），不碰写权限、不碰外网。
 - 导出文件是普通 Claude Code 会话文件，IDEA 里像本地会话一样使用。
 # multica-ccgui-brage
+> �����衢��������������Ų�� [DEPLOY.md](DEPLOY.md)��
