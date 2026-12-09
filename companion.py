@@ -461,6 +461,7 @@ def materialize_attachments(cli: str, profile: str, workspace: str, issue_id: st
 
 
 SEED_RE = re.compile(r"\[Multica issue ([A-Za-z]+-\d+)\]")
+COMMENT_MARK = "[Multica 评论"
 
 
 def sessions_root() -> Path:
@@ -562,12 +563,40 @@ def set_sync_watermark(issue_id: str, session: str, last_uuid: str) -> None:
     save_state(state)
 
 
+def find_import_boundary(session_path: str) -> str | None:
+    """uuid of the last message the bridge itself imported (comment entries),
+    used as the resume point when no explicit boundary was recorded."""
+    last: str | None = None
+    for line in Path(session_path).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        content = (rec.get("message") or {}).get("content")
+        texts = []
+        if isinstance(content, list):
+            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        elif isinstance(content, str):
+            texts = [content]
+        text = " ".join(t for t in texts if t)
+        if text.startswith(COMMENT_MARK):
+            last = rec.get("uuid") or last
+    return last
+
+
 def sync_back(issue_id: str, session_path: str, issue: dict | None) -> dict:
     """Post the CC GUI conversation back to the Multica issue as one comment.
-    Re-syncing only carries messages after the last sync (watermark)."""
+    Only content created after the imported history is carried: the export
+    boundary first, then the last synced watermark, then the last imported
+    comment as a heuristic. Messages that came FROM Multica never go back."""
     entry = sync_watermark(issue_id)
     after = entry.get("last_uuid") if entry and entry.get("session") == session_path else None
-    messages = extract_session_messages(session_path, after)
+    if after is None:
+        after = load_state().get("session_boundaries", {}).get(session_path)
+    if after is None:
+        after = find_import_boundary(session_path)
+    messages = [m for m in extract_session_messages(session_path, after)
+                if not m["text"].startswith(COMMENT_MARK)]
     if not messages:
         return {"ok": True, "comment_id": None, "posted": 0,
                 "message": "没有新消息可同步（已全部同步过）"}
@@ -859,6 +888,10 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         state = load_state()
         state["cwd"] = cwd
+        # Remember where the imported history ends so a later sync-back only
+        # carries the genuinely new local conversation, never the imported half.
+        if lines:
+            state.setdefault("session_boundaries", {})[str(out_path)] = lines[-1]["uuid"]
         save_state(state)
         self._json(200, {
             "ok": True,

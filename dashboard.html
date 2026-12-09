@@ -60,6 +60,18 @@
   }
   h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
   .sub { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+  .tab {
+    padding: 10px 18px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--card); font-weight: 600; font-size: 13.5px;
+    color: var(--muted); cursor: pointer; transition: all .15s;
+    box-shadow: var(--shadow);
+  }
+  .tab:hover { color: var(--fg); border-color: var(--accent); }
+  .tab.active {
+    background: linear-gradient(135deg, var(--accent), #7b5cf0);
+    color: #fff; border: none; box-shadow: 0 3px 12px var(--accent-soft);
+  }
   .card {
     background: var(--card); border: 1px solid var(--line);
     border-radius: var(--radius); box-shadow: var(--shadow);
@@ -180,10 +192,16 @@
     <div class="logo">C</div>
     <div>
       <h1>Claude 会话桥</h1>
-      <div class="sub">Multica 运行 → Claude Code 会话（纯本地，不依赖服务器插件）</div>
+      <div class="sub">Multica ⇄ Claude Code 会话双向同步（纯本地）</div>
     </div>
   </header>
 
+  <nav class="tabs">
+    <button class="tab active" data-tab="out">Multica → CC GUI 导出</button>
+    <button class="tab" data-tab="back">CC GUI → Multica 回同步</button>
+  </nav>
+
+  <div class="tabpanel" id="panel-out">
   <div class="layout">
   <div class="main">
   <div class="card">
@@ -228,16 +246,6 @@
     </div>
   </div>
 
-  <div class="card">
-    <div class="row">
-      <select id="sessionSel" class="grow"><option value="">选择 CC GUI 会话文件…</option></select>
-      <select id="syncIssueSel"><option value="">选择 issue…</option></select>
-      <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
-    </div>
-    <div class="hint">在 IDEA 的 CC GUI 里续聊后，把这段对话以评论形式发回 Multica issue（只发新增消息，重复同步不会重复发）。会话文件自动列出，issue 一般自动识别。</div>
-    <div id="syncOut"></div>
-  </div>
-
   <div id="detail" hidden>
     <div id="exportOut"></div>
     <div class="divider">消息流</div>
@@ -266,6 +274,20 @@
     <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
     <div class="hint">点击路径填入导出框；「复制」方便粘贴到别处。</div>
   </div>
+  </div>
+  </div>
+
+  <div class="tabpanel" id="panel-back" hidden>
+    <div class="card">
+      <div class="row">
+        <select id="sessionSel" class="grow"><option value="">选择 CC GUI 会话文件…</option></select>
+        <select id="syncIssueSel"><option value="">选择 issue…</option></select>
+        <button id="refreshSessionsBtn">刷新会话</button>
+        <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
+      </div>
+      <div class="hint">在 IDEA 的 CC GUI 里续聊后，把<b>新增</b>的对话以评论形式发回 Multica issue：自动跳过从 Multica 导入的历史内容，重复同步不会重复发。会话文件按时间倒序列出，issue 一般自动识别；没自动识别时手动选一下。</div>
+      <div id="syncOut"></div>
+    </div>
   </div>
 </div>
 
@@ -675,6 +697,18 @@
       }
     });
   };
+
+  function showTab(name) {
+    document.querySelectorAll(".tab").forEach(function (t) {
+      t.classList.toggle("active", t.getAttribute("data-tab") === name);
+    });
+    $("panel-out").hidden = name !== "out";
+    $("panel-back").hidden = name !== "back";
+  }
+  document.querySelectorAll(".tab").forEach(function (t) {
+    t.onclick = function () { showTab(t.getAttribute("data-tab")); };
+  });
+  $("refreshSessionsBtn").onclick = loadSessions;
 
   renderSavedPaths();
   loadIssues();
