@@ -212,7 +212,7 @@
     cursor: default; }
   .el-pager-size { min-width: 0; width: auto; height: 30px; font-size: 12px; padding: 0 8px;
     border-radius: 6px; }
-  .el-pager-jumper { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+  .el-pager-jumper { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 2px; }
   .issue-dd { position: relative; flex: 1 1 auto; min-width: 420px; max-width: none; }
   .issue-dd-btn { width: 100%; display: flex; align-items: center; gap: 8px;
     text-align: left; font-size: 12.5px; padding: 8px 12px; white-space: nowrap; overflow: hidden; }
@@ -242,11 +242,14 @@
   .issue-dd-menu > input:focus { border-color: var(--accent); }
     border: 1px solid var(--line); border-radius: 6px; background: var(--card);
     color: var(--fg); outline: none; }
-  .el-pager-jumper input { width: 40px; height: 30px; box-sizing: border-box; padding: 0;
+  .el-pager-jumper input { width: 40px; height: 30px; flex: none; box-sizing: border-box; padding: 0;
     text-align: center; font-size: 12px;
     border: 1px solid var(--line); border-radius: 6px; background: var(--card);
     color: var(--fg); outline: none; }
   .el-pager-jumper input:focus { border-color: var(--accent); }
+  .el-pager-jumper input::-webkit-outer-spin-button,
+  .el-pager-jumper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .el-pager-jumper input { -moz-appearance: textfield; }
 </style>
 </head>
 <body>
