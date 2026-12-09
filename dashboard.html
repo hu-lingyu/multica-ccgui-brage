@@ -191,6 +191,20 @@
   .side-actions input { flex: 1; min-width: 0; font-size: 12px; padding: 7px 10px; }
   .side-actions button { padding: 7px 10px; font-size: 12px; white-space: nowrap; }
   .side-empty { font-size: 12px; color: var(--muted); padding: 8px 2px; }
+  .path-pager { margin: 12px 0 10px; display: flex; flex-direction: column; gap: 8px; }
+  .seg { display: flex; align-items: stretch; border: 1px solid var(--line);
+    border-radius: 9px; overflow: hidden; background: var(--bg); }
+  .seg button { border: none; background: transparent; flex: none; width: 36px;
+    padding: 7px 0; font-size: 13px; color: var(--fg); cursor: pointer; }
+  .seg button:hover:not(:disabled):not(.on) { background: var(--accent-soft); color: var(--accent); }
+  .seg button:disabled { color: var(--muted); opacity: .4; cursor: default; }
+  .seg-arrow { font-size: 15px; }
+  .seg-info { flex: 1; display: flex; align-items: center; justify-content: center;
+    font-size: 12px; font-weight: 600; color: var(--fg); letter-spacing: .03em; }
+  .seg.sizes button { width: auto; flex: 1; padding: 6px 0; font-size: 11px;
+    color: var(--muted); }
+  .seg.sizes button.on { background: var(--accent); color: #fff; font-weight: 600; }
+  .seg.sizes button.on:hover { background: var(--accent); color: #fff; }
 </style>
 </head>
 <body>
@@ -283,16 +297,18 @@
     </div>
     <div class="search" style="margin-bottom:10px"><input id="pathSearch" placeholder="搜索路径或备注"></div>
     <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
-    <div class="pager" id="pathPager" hidden>
-      <button id="pathPrev" title="上一页">←</button>
-      <span class="info" id="pathPageInfo"></span>
-      <button id="pathNext" title="下一页">→</button>
-      <select id="pathPageSize">
-        <option value="5">5 条/页</option>
-        <option value="10" selected>10 条/页</option>
-        <option value="20">20 条/页</option>
-        <option value="50">50 条/页</option>
-      </select>
+    <div class="path-pager" id="pathPager" hidden>
+      <div class="seg">
+        <button id="pathPrev" class="seg-arrow" title="上一页">←</button>
+        <span class="seg-info" id="pathPageInfo">1/1</span>
+        <button id="pathNext" class="seg-arrow" title="下一页">→</button>
+      </div>
+      <div class="seg sizes" id="pathSizes">
+        <button data-size="5">5</button>
+        <button data-size="10" class="on">10</button>
+        <button data-size="20">20</button>
+        <button data-size="50">50</button>
+      </div>
     </div>
     <div class="hint">点击路径填入导出框；「复制」方便粘贴到别处；每行可加备注。</div>
   </div>
@@ -657,6 +673,9 @@
       box.appendChild(row);
     });
     $("pathPager").hidden = list.length === 0;
+    document.querySelectorAll("#pathSizes button").forEach(function (b) {
+      b.classList.toggle("on", parseInt(b.dataset.size, 10) === state.savedPageSize);
+    });
     $("pathPageInfo").textContent = state.savedPage + "/" + state.savedPages;
     $("pathPrev").disabled = state.savedPage <= 1;
     $("pathNext").disabled = state.savedPage >= pages;
@@ -784,9 +803,13 @@
   $("pathNext").onclick = function () {
     if (state.savedPage < (state.savedPages || 1)) { state.savedPage++; renderSavedPaths(); }
   };
-  $("pathPageSize").onchange = function () {
-    state.savedPageSize = parseInt(this.value, 10); state.savedPage = 1; renderSavedPaths();
-  };
+  document.querySelectorAll("#pathSizes button").forEach(function (b) {
+    b.onclick = function () {
+      state.savedPageSize = parseInt(this.dataset.size, 10);
+      state.savedPage = 1;
+      renderSavedPaths();
+    };
+  });
 
   renderSavedPaths();
   loadIssues();
