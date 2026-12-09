@@ -213,6 +213,8 @@
     <div class="hint" id="issueCount"></div>
   </div>
 
+  <div id="noIssueHint" class="card empty">选择一个 issue 后，这里显示运行列表与导出入口</div>
+  <div id="workArea" hidden>
   <div class="card">
     <div class="row">
       <input id="cwdTop" class="grow cwd-input" placeholder="项目路径（IDEA 打开的工程目录）">
@@ -244,6 +246,7 @@
       <button id="exportOneBottom" class="export-one" disabled>导出此运行</button>
       <button id="exportAllBottom" class="primary export-all" disabled>合并导出全部运行</button>
     </div>
+  </div>
   </div>
 
   <div id="detail" hidden>
@@ -453,6 +456,8 @@
     renderRuns();
     $("detail").hidden = true;
     var v = state.issueId;
+    $("workArea").hidden = !v;
+    $("noIssueHint").hidden = !!v;
     if (!v) return;
     jfetch("/api/runs?issue_id=" + encodeURIComponent(v)).then(function (res) {
       state.runs = (res.data && res.data.runs) || [];
