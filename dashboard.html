@@ -191,20 +191,30 @@
   .side-actions input { flex: 1; min-width: 0; font-size: 12px; padding: 7px 10px; }
   .side-actions button { padding: 7px 10px; font-size: 12px; white-space: nowrap; }
   .side-empty { font-size: 12px; color: var(--muted); padding: 8px 2px; }
-  .path-pager { margin: 12px 0 10px; display: flex; flex-direction: column; gap: 8px; }
-  .seg { display: flex; align-items: stretch; border: 1px solid var(--line);
-    border-radius: 9px; overflow: hidden; background: var(--bg); }
-  .seg button { border: none; background: transparent; flex: none; width: 36px;
-    padding: 7px 0; font-size: 13px; color: var(--fg); cursor: pointer; }
-  .seg button:hover:not(:disabled):not(.on) { background: var(--accent-soft); color: var(--accent); }
-  .seg button:disabled { color: var(--muted); opacity: .4; cursor: default; }
-  .seg-arrow { font-size: 15px; }
-  .seg-info { flex: 1; display: flex; align-items: center; justify-content: center;
-    font-size: 12px; font-weight: 600; color: var(--fg); letter-spacing: .03em; }
-  .seg.sizes button { width: auto; flex: 1; padding: 6px 0; font-size: 11px;
-    color: var(--muted); }
-  .seg.sizes button.on { background: var(--accent); color: #fff; font-weight: 600; }
-  .seg.sizes button.on:hover { background: var(--accent); color: #fff; }
+  .el-pager { display: flex; align-items: center; justify-content: center; gap: 6px;
+    margin: 14px 0 10px; flex-wrap: wrap; }
+  .el-pager-btn { min-width: 30px; height: 30px; padding: 0 8px; border: 1px solid var(--line);
+    background: var(--card); border-radius: 6px; color: var(--fg); font-size: 14px; cursor: pointer; }
+  .el-pager-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+  .el-pager-btn:disabled { color: var(--muted); opacity: .45; cursor: default; }
+  .el-pager-numbers { display: flex; align-items: center; list-style: none; margin: 0;
+    padding: 0; gap: 4px; }
+  .el-pager-numbers li { min-width: 30px; height: 30px; padding: 0 8px; display: flex;
+    align-items: center; justify-content: center; border: 1px solid var(--line);
+    background: var(--card); border-radius: 6px; font-size: 13px; color: var(--fg); cursor: pointer; }
+  .el-pager-numbers li:hover:not(.is-active):not(.ellipsis) { color: var(--accent);
+    border-color: var(--accent); }
+  .el-pager-numbers li.is-active { background: var(--accent); border-color: var(--accent);
+    color: #fff; font-weight: 600; }
+  .el-pager-numbers li.ellipsis { border: none; background: transparent; color: var(--muted);
+    cursor: default; }
+  .el-pager-size { min-width: 0; width: auto; height: 30px; font-size: 12px; padding: 0 8px;
+    border-radius: 6px; }
+  .el-pager-jumper { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+  .el-pager-jumper input { width: 44px; height: 30px; text-align: center; font-size: 12px;
+    border: 1px solid var(--line); border-radius: 6px; background: var(--card);
+    color: var(--fg); outline: none; }
+  .el-pager-jumper input:focus { border-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -297,18 +307,17 @@
     </div>
     <div class="search" style="margin-bottom:10px"><input id="pathSearch" placeholder="搜索路径或备注"></div>
     <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
-    <div class="path-pager" id="pathPager" hidden>
-      <div class="seg">
-        <button id="pathPrev" class="seg-arrow" title="上一页">←</button>
-        <span class="seg-info" id="pathPageInfo">1/1</span>
-        <button id="pathNext" class="seg-arrow" title="下一页">→</button>
-      </div>
-      <div class="seg sizes" id="pathSizes">
-        <button data-size="5">5</button>
-        <button data-size="10" class="on">10</button>
-        <button data-size="20">20</button>
-        <button data-size="50">50</button>
-      </div>
+    <div class="el-pager" id="pathPager" hidden>
+      <button class="el-pager-btn" id="pathPrev" title="上一页" aria-label="上一页">‹</button>
+      <ul class="el-pager-numbers" id="pathNumbers"></ul>
+      <button class="el-pager-btn" id="pathNext" title="下一页" aria-label="下一页">›</button>
+      <label class="el-pager-jumper">跳至 <input id="pathJump" type="number" min="1"> 页</label>
+      <select id="pathPageSize" class="el-pager-size">
+        <option value="5">5 条/页</option>
+        <option value="10" selected>10 条/页</option>
+        <option value="20">20 条/页</option>
+        <option value="50">50 条/页</option>
+      </select>
     </div>
     <div class="hint">点击路径填入导出框；「复制」方便粘贴到别处；每行可加备注。</div>
   </div>
@@ -673,10 +682,30 @@
       box.appendChild(row);
     });
     $("pathPager").hidden = list.length === 0;
-    document.querySelectorAll("#pathSizes button").forEach(function (b) {
-      b.classList.toggle("on", parseInt(b.dataset.size, 10) === state.savedPageSize);
+    var nums = [];
+    if (pages <= 7) {
+      for (var i = 1; i <= pages; i++) nums.push(i);
+    } else {
+      nums.push(1);
+      if (state.savedPage > 4) nums.push("…");
+      var s = Math.max(2, state.savedPage - 1);
+      var e = Math.min(pages - 1, state.savedPage + 1);
+      for (var j = s; j <= e; j++) nums.push(j);
+      if (state.savedPage < pages - 3) nums.push("…");
+      nums.push(pages);
+    }
+    var ul = $("pathNumbers");
+    ul.innerHTML = "";
+    nums.forEach(function (n) {
+      var li = document.createElement("li");
+      if (n === state.savedPage) li.className = "is-active";
+      else if (n === "…") li.className = "ellipsis";
+      else li.onclick = (function (page) {
+        return function () { state.savedPage = page; renderSavedPaths(); };
+      })(n);
+      li.textContent = n;
+      ul.appendChild(li);
     });
-    $("pathPageInfo").textContent = state.savedPage + "/" + state.savedPages;
     $("pathPrev").disabled = state.savedPage <= 1;
     $("pathNext").disabled = state.savedPage >= pages;
   }
@@ -803,12 +832,19 @@
   $("pathNext").onclick = function () {
     if (state.savedPage < (state.savedPages || 1)) { state.savedPage++; renderSavedPaths(); }
   };
-  document.querySelectorAll("#pathSizes button").forEach(function (b) {
-    b.onclick = function () {
-      state.savedPageSize = parseInt(this.dataset.size, 10);
-      state.savedPage = 1;
-      renderSavedPaths();
-    };
+  $("pathPageSize").onchange = function () {
+    state.savedPageSize = parseInt(this.value, 10); state.savedPage = 1; renderSavedPaths();
+  };
+  $("pathJump").onchange = function () {
+    var n = parseInt(this.value, 10);
+    if (!n) { this.value = state.savedPage; return; }
+    n = Math.min(Math.max(1, n), state.savedPages || 1);
+    this.value = n;
+    state.savedPage = n;
+    renderSavedPaths();
+  };
+  $("pathJump").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") { ev.preventDefault(); this.blur(); }
   });
 
   renderSavedPaths();
