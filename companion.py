@@ -865,12 +865,19 @@ class Handler(BaseHTTPRequestHandler):
             run_count = 1
             path_map = [(run.get("work_dir") or "", cwd)]
         else:
-            # Merged mode: one session carrying every run of this issue,
-            # chronological across runs (earliest run first).
+            # Merged mode: one session carrying the selected runs of this
+            # issue, chronological across runs (earliest selected run first).
+            run_ids_arg = body.get("run_ids")
             runs = sorted(
                 fetch_runs(cli, profile, workspace, issue_id),
                 key=lambda r: r.get("created_at") or "",
             )
+            if run_ids_arg is not None:
+                wanted = {str(x) for x in run_ids_arg}
+                runs = [r for r in runs if str(r.get("id")) in wanted]
+            if not runs:
+                self._json(400, {"error": "至少选择一个运行"})
+                return
             messages = []
             for run in runs:
                 messages.extend(fetch_run_messages(cli, profile, workspace, run["id"], issue_id))

@@ -115,6 +115,7 @@
   }
   .run:hover { background: var(--accent-soft); border-color: var(--accent); transform: translateY(-1px); }
   .run.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .run .pick { flex: none; width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
   .run .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
   .run.running .dot { background: var(--green); animation: pulse 1.6s ease-out infinite; }
   .run.failed .dot { background: var(--red); }
@@ -291,9 +292,9 @@
     <div class="row">
       <input id="cwdTop" class="grow cwd-input" placeholder="项目路径（IDEA 打开的工程目录）">
       <button id="exportOneTop" class="export-one" disabled>导出此运行</button>
-      <button id="exportAllTop" class="primary export-all" disabled>合并导出全部运行</button>
+      <button id="exportAllTop" class="primary export-all" disabled>合并导出所选运行</button>
     </div>
-    <div class="hint">导出后：在 IDEA 打开上面的项目目录，CC GUI 右上角钟表图标的历史列表里即可看到，直接续聊。「合并导出」把该 issue 的所有运行按时间先后拼成<b>一个</b>会话。</div>
+    <div class="hint">导出后：在 IDEA 打开上面的项目目录，CC GUI 右上角钟表图标的历史列表里即可看到，直接续聊。勾选运行前的框决定「合并导出」包含哪些运行（默认全选），只导出单条运行用「导出此运行」。</div>
   </div>
 
   <div class="card">
@@ -317,7 +318,7 @@
     <div class="row">
       <input id="cwdBottom" class="grow cwd-input" placeholder="项目路径（IDEA 打开的工程目录）">
       <button id="exportOneBottom" class="export-one" disabled>导出此运行</button>
-      <button id="exportAllBottom" class="primary export-all" disabled>合并导出全部运行</button>
+      <button id="exportAllBottom" class="primary export-all" disabled>合并导出所选运行</button>
     </div>
   </div>
   </div>
@@ -383,6 +384,7 @@
 
 <script>
   var state = { runs: [], selected: null, counts: {}, issues: [], issueId: null,
+    mergeSel: null,
     msgs: [], page: 1, pageSize: 3, runPage: 1, runPageSize: 3,
     savedPage: 1, savedPageSize: 10, savedQuery: "", savedPages: 1 };
 
@@ -449,6 +451,13 @@
       d.className = "run " + (run.status || "") + (state.selected && state.selected.id === run.id ? " sel" : "");
       d.onclick = function () { selectRun(run); };
       d.innerHTML = '<span class="dot"></span><div class="meta"></div><span class="arrow">›</span>';
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "pick";
+      cb.title = "合并导出时包含此运行";
+      cb.checked = state.mergeSel ? state.mergeSel.has(run.id) : true;
+      cb.onclick = function (e) { e.stopPropagation(); toggleMergeSel(run.id, cb.checked); };
+      d.insertBefore(cb, d.firstChild);
       var title = run.title || ("运行 " + i);
       d.querySelector(".meta").innerHTML =
         '<span class="title">' + '<span class="badge ' + badgeClass(run.status) + '">' +
@@ -611,19 +620,28 @@
     if (!v) return;
     jfetch("/api/runs?issue_id=" + encodeURIComponent(v)).then(function (res) {
       state.runs = (res.data && res.data.runs) || [];
+      state.mergeSel = new Set(state.runs.map(function (r) { return r.id; }));
       renderRuns();
-      setExportAllLabel(state.runs.length);
+      setExportAllLabel();
     });
   }
 
-  function setExportAllLabel(n) {
-    var label = "合并导出全部运行" + (n ? "（" + n + "）" : "");
+  function setExportAllLabel() {
+    var n = state.mergeSel ? state.mergeSel.size : 0;
+    var label = "合并导出所选运行" + (n ? "（" + n + "）" : "");
     document.querySelectorAll(".export-all").forEach(function (b) { b.textContent = label; });
+  }
+
+  function toggleMergeSel(id, on) {
+    if (!state.mergeSel) state.mergeSel = new Set();
+    if (on) state.mergeSel.add(id); else state.mergeSel.delete(id);
+    setExportAllLabel();
+    updateExportButtons();
   }
 
   function updateExportButtons() {
     var oneDisabled = !state.selected;
-    var allDisabled = !state.issueId;
+    var allDisabled = !state.issueId || !state.mergeSel || !state.mergeSel.size;
     document.querySelectorAll(".export-one").forEach(function (b) { b.disabled = oneDisabled; });
     document.querySelectorAll(".export-all").forEach(function (b) { b.disabled = allDisabled; });
   }
@@ -656,6 +674,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         run_id: run ? run.id : null,
+        run_ids: run ? null : (state.mergeSel ? Array.from(state.mergeSel) : []),
         issue_id: state.issueId,
         cwd: currentCwd(),
       }),
