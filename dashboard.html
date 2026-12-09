@@ -234,9 +234,9 @@
   <div class="card">
     <div class="runs" id="runs"><div class="empty">先选一个 issue</div></div>
     <div class="pager" id="runPager" hidden>
-      <button id="runPrev">‹ 上一页</button>
+      <button id="runPrev" title="上一页">←</button>
       <span class="info" id="runPageInfo"></span>
-      <button id="runNext">下一页 ›</button>
+      <button id="runNext" title="下一页">→</button>
       <select id="runPageSize">
         <option value="3" selected>3 个/页</option>
         <option value="5">5 个/页</option>
@@ -260,9 +260,9 @@
     <div id="exportOut"></div>
     <div class="divider">消息流</div>
     <div class="pager">
-      <button id="prevPage">‹ 上一页</button>
+      <button id="prevPage" title="上一页">←</button>
       <span class="info" id="pageInfo"></span>
-      <button id="nextPage">下一页 ›</button>
+      <button id="nextPage" title="下一页">→</button>
       <select id="pageSize">
         <option value="3" selected>3 条/页</option>
         <option value="5">5 条/页</option>
@@ -284,9 +284,9 @@
     <div class="search" style="margin-bottom:10px"><input id="pathSearch" placeholder="搜索路径或备注"></div>
     <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
     <div class="pager" id="pathPager" hidden>
-      <button id="pathPrev">‹ 上一页</button>
+      <button id="pathPrev" title="上一页">←</button>
       <span class="info" id="pathPageInfo"></span>
-      <button id="pathNext">下一页 ›</button>
+      <button id="pathNext" title="下一页">→</button>
       <select id="pathPageSize">
         <option value="5">5 条/页</option>
         <option value="10" selected>10 条/页</option>
@@ -363,7 +363,7 @@
       d.querySelector(".meta span:last-child").textContent = parts.join(" · ");
       box.appendChild(d);
     });
-    $("runPageInfo").textContent = "第 " + state.runPage + " / " + pages + " 页 · 共 " + state.runs.length + " 个运行";
+    $("runPageInfo").textContent = state.runPage + " / " + pages;
     $("runPrev").disabled = state.runPage <= 1;
     $("runNext").disabled = state.runPage >= pages;
     $("runPager").hidden = pages <= 1;
@@ -438,7 +438,7 @@
     var msgs = state.msgs;
     var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
     $("pageInfo").textContent = msgs.length
-      ? ("第 " + state.page + " / " + pages + " 页 · 共 " + msgs.length + " 条")
+      ? (state.page + " / " + pages)
       : "";
     $("prevPage").disabled = state.page <= 1;
     $("nextPage").disabled = state.page >= pages;
@@ -657,8 +657,7 @@
       box.appendChild(row);
     });
     $("pathPager").hidden = list.length === 0;
-    $("pathPageInfo").textContent = "第 " + state.savedPage + "/" + pages +
-      " 页 · 共 " + list.length + " 条";
+    $("pathPageInfo").textContent = state.savedPage + "/" + state.savedPages;
     $("pathPrev").disabled = state.savedPage <= 1;
     $("pathNext").disabled = state.savedPage >= pages;
   }
