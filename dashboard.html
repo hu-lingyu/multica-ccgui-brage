@@ -212,7 +212,7 @@
   .el-pager-size { min-width: 0; width: auto; height: 30px; font-size: 12px; padding: 0 8px;
     border-radius: 6px; }
   .el-pager-jumper { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
-  .el-pager-jumper input { width: 44px; height: 30px; text-align: center; font-size: 12px;
+  .el-pager-jumper input { width: 72px; height: 30px; text-align: center; font-size: 12px;
     border: 1px solid var(--line); border-radius: 6px; background: var(--card);
     color: var(--fg); outline: none; }
   .el-pager-jumper input:focus { border-color: var(--accent); }
@@ -262,6 +262,7 @@
       <button class="el-pager-btn" id="runPrev" title="上一页" aria-label="上一页">‹</button>
       <ul class="el-pager-numbers" id="runNumbers"></ul>
       <button class="el-pager-btn" id="runNext" title="下一页" aria-label="下一页">›</button>
+      <label class="el-pager-jumper">跳至 <input id="runJump" type="number" min="1"> 页</label>
       <select id="runPageSize" class="el-pager-size">
         <option value="3" selected>3 个/页</option>
         <option value="5">5 个/页</option>
@@ -288,6 +289,7 @@
       <button class="el-pager-btn" id="prevPage" title="上一页" aria-label="上一页">‹</button>
       <ul class="el-pager-numbers" id="msgNumbers"></ul>
       <button class="el-pager-btn" id="nextPage" title="下一页" aria-label="下一页">›</button>
+      <label class="el-pager-jumper">跳至 <input id="msgJump" type="number" min="1"> 页</label>
       <select id="pageSize" class="el-pager-size">
         <option value="3" selected>3 条/页</option>
         <option value="5">5 条/页</option>
@@ -853,6 +855,27 @@
   $("pathJump").addEventListener("keydown", function (ev) {
     if (ev.key === "Enter") { ev.preventDefault(); this.blur(); }
   });
+  function bindJump(inputId, getPage, getPages, setPage, rerender) {
+    $(inputId).onchange = function () {
+      var n = parseInt(this.value, 10);
+      if (!n) { this.value = getPage(); return; }
+      n = Math.min(Math.max(1, n), getPages() || 1);
+      this.value = n;
+      setPage(n);
+      rerender();
+    };
+    $(inputId).addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); this.blur(); }
+    });
+  }
+  bindJump("runJump",
+    function () { return state.runPage; },
+    function () { return Math.max(1, Math.ceil(state.runs.length / state.runPageSize)); },
+    function (p) { state.runPage = p; }, renderRuns);
+  bindJump("msgJump",
+    function () { return state.page; },
+    function () { return Math.max(1, Math.ceil(state.msgs.length / state.pageSize)); },
+    function (p) { state.page = p; }, renderMessages);
 
   renderSavedPaths();
   loadIssues();
