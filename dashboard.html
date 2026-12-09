@@ -165,11 +165,10 @@
   @media (max-width: 980px) { .layout { flex-direction: column; } .side { width: 100%; } }
   .side h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
   .saved-row {
-    display: flex; flex-direction: column; gap: 6px;
+    display: flex; align-items: center; gap: 6px;
     padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
     margin-bottom: 6px; background: var(--bg); cursor: pointer; transition: all .15s;
   }
-  .saved-top { display: flex; align-items: center; gap: 6px; }
   .saved-row:hover { border-color: var(--accent); background: var(--accent-soft); }
   .saved-row .p {
     flex: 1; min-width: 0;
@@ -179,7 +178,7 @@
     overflow: hidden;
   }
   .note-input {
-    width: 100%; font-size: 11.5px; color: var(--fg);
+    width: 132px; flex: none; font-size: 11.5px; color: var(--fg);
     background: var(--card); border: 1px dashed var(--line);
     border-radius: 7px; padding: 5px 9px; outline: none;
   }
@@ -282,7 +281,19 @@
       <input id="savePathInput" placeholder="粘贴路径后保存">
       <button id="savePathBtn">保存</button>
     </div>
+    <div class="search" style="margin-bottom:10px"><input id="pathSearch" placeholder="搜索路径或备注"></div>
     <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
+    <div class="pager" id="pathPager" hidden>
+      <button id="pathPrev">‹ 上一页</button>
+      <span class="info" id="pathPageInfo"></span>
+      <button id="pathNext">下一页 ›</button>
+      <select id="pathPageSize">
+        <option value="5">5 条/页</option>
+        <option value="10" selected>10 条/页</option>
+        <option value="20">20 条/页</option>
+        <option value="50">50 条/页</option>
+      </select>
+    </div>
     <div class="hint">点击路径填入导出框；「复制」方便粘贴到别处；每行可加备注。</div>
   </div>
   </div>
@@ -304,7 +315,8 @@
 
 <script>
   var state = { runs: [], selected: null, counts: {}, issues: [], issueId: null,
-    msgs: [], page: 1, pageSize: 10, runPage: 1, runPageSize: 10 };
+    msgs: [], page: 1, pageSize: 10, runPage: 1, runPageSize: 10,
+    savedPage: 1, savedPageSize: 10, savedQuery: "", savedPages: 1 };
 
   function $(id) { return document.getElementById(id); }
 
@@ -590,18 +602,31 @@
 
   function renderSavedPaths() {
     var box = $("savedPaths");
-    var list = savedCwds();
+    var all = savedCwds();
+    var q = (state.savedQuery || "").trim().toLowerCase();
+    var list = q ? all.filter(function (x) {
+      return (x.path + " " + (x.note || "")).toLowerCase().indexOf(q) !== -1;
+    }) : all;
+    var pages = Math.max(1, Math.ceil(list.length / state.savedPageSize));
+    if (state.savedPage > pages) state.savedPage = pages;
+    state.savedPages = pages;
+    var slice = list.slice((state.savedPage - 1) * state.savedPageSize,
+                          state.savedPage * state.savedPageSize);
     box.innerHTML = "";
-    if (!list.length) { box.innerHTML = '<div class="side-empty">还没有保存的路径</div>'; return; }
-    list.forEach(function (entry, i) {
+    if (!list.length) {
+      box.innerHTML = '<div class="side-empty">' + (q ? "没有匹配的路径" : "还没有保存的路径") + "</div>";
+    }
+    slice.forEach(function (entry) {
+      var idx = all.indexOf(entry);
       var p = entry.path;
       var row = document.createElement("div");
       row.className = "saved-row";
       row.title = "点击填入导出框";
+      row.dataset.idx = idx;
       row.innerHTML =
-        '<div class="saved-top"><span class="p"></span>' +
-        '<button class="copy-btn">复制</button><button class="del-btn">✕</button></div>' +
-        '<input class="note-input" placeholder="备注（可选，如：安全测试工程）" maxlength="60">';
+        '<span class="p"></span>' +
+        '<input class="note-input" placeholder="备注" maxlength="60">' +
+        '<button class="copy-btn">复制</button><button class="del-btn">✕</button>';
       row.querySelector(".p").textContent = p;
       row.querySelector(".note-input").value = entry.note || "";
       row.addEventListener("click", function (ev) {
@@ -617,23 +642,32 @@
       };
       row.querySelector(".del-btn").onclick = function (ev) {
         ev.stopPropagation();
-        var next = savedCwds().filter(function (x, j) { return j !== i; });
+        var next = savedCwds();
+        next.splice(parseInt(this.closest(".saved-row").dataset.idx, 10), 1);
         storeSavedCwds(next);
         renderSavedPaths();
       };
       var note = row.querySelector(".note-input");
-      function saveNote() {
-        var list = savedCwds();
-        if (list[i]) { list[i].note = note.value.trim(); storeSavedCwds(list); }
-      }
       note.addEventListener("click", function (ev) { ev.stopPropagation(); });
       note.addEventListener("keydown", function (ev) {
         ev.stopPropagation();
-        if (ev.key === "Enter") { saveNote(); note.blur(); }
+        if (ev.key === "Enter") { saveNote(this); this.blur(); }
       });
-      note.addEventListener("blur", saveNote);
+      note.addEventListener("blur", function () { saveNote(this); });
       box.appendChild(row);
     });
+    $("pathPager").hidden = list.length === 0;
+    $("pathPageInfo").textContent = "第 " + state.savedPage + "/" + pages +
+      " 页 · 共 " + list.length + " 条";
+    $("pathPrev").disabled = state.savedPage <= 1;
+    $("pathNext").disabled = state.savedPage >= pages;
+  }
+
+  function saveNote(input) {
+    var row = input.closest(".saved-row");
+    var list = savedCwds();
+    var i = parseInt(row.dataset.idx, 10);
+    if (list[i]) { list[i].note = input.value.trim(); storeSavedCwds(list); }
   }
 
   function saveCurrentCwd() {
@@ -743,6 +777,17 @@
     t.onclick = function () { showTab(t.getAttribute("data-tab")); };
   });
   $("refreshSessionsBtn").onclick = loadSessions;
+
+  $("pathSearch").oninput = function () {
+    state.savedQuery = this.value; state.savedPage = 1; renderSavedPaths();
+  };
+  $("pathPrev").onclick = function () { if (state.savedPage > 1) { state.savedPage--; renderSavedPaths(); } };
+  $("pathNext").onclick = function () {
+    if (state.savedPage < (state.savedPages || 1)) { state.savedPage++; renderSavedPaths(); }
+  };
+  $("pathPageSize").onchange = function () {
+    state.savedPageSize = parseInt(this.value, 10); state.savedPage = 1; renderSavedPaths();
+  };
 
   renderSavedPaths();
   loadIssues();
