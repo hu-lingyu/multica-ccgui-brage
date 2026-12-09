@@ -460,6 +460,135 @@ def materialize_attachments(cli: str, profile: str, workspace: str, issue_id: st
     return made
 
 
+SEED_RE = re.compile(r"\[Multica issue ([A-Za-z]+-\d+)\]")
+
+
+def sessions_root() -> Path:
+    return Path.home() / ".claude" / "projects"
+
+
+def scan_sessions(limit: int = 60) -> list[dict]:
+    """Recent Claude Code session files, newest first, with the Multica issue
+    each one was exported from (parsed from the seed context line)."""
+    items: list[dict] = []
+    for path in sorted(sessions_root().glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if len(items) >= limit:
+            break
+        try:
+            first = json.loads(path.read_text(encoding="utf-8", errors="replace").splitlines()[0])
+        except Exception:
+            continue
+        text0 = ""
+        content = (first.get("message") or {}).get("content")
+        if isinstance(content, list):
+            text0 = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+        elif isinstance(content, str):
+            text0 = content
+        hint = None
+        m = SEED_RE.search(text0)
+        if m:
+            hint = m.group(1)
+        items.append({
+            "path": str(path),
+            "project": path.parent.name,
+            "session": path.stem,
+            "mtime": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            .strftime("%Y-%m-%d %H:%M"),
+            "issue_hint": hint,
+        })
+    return items
+
+
+def extract_session_messages(path: str, after_uuid: str | None = None) -> list[dict]:
+    """Text messages of a Claude Code session (user voice + assistant replies),
+    skipping tool noise. `after_uuid` resumes after a previously synced
+    message; without it the seed context line is skipped and everything after
+    it is taken."""
+    out: list[dict] = []
+    started = after_uuid is None
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("type") not in ("user", "assistant"):
+            continue
+        content = (rec.get("message") or {}).get("content")
+        texts = []
+        if isinstance(content, list):
+            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        elif isinstance(content, str):
+            texts = [content]
+        text = "\n".join(t for t in texts if t and t.strip())
+        if not text:
+            continue
+        if not started:
+            if rec.get("uuid") == after_uuid:
+                started = True
+            continue
+        if not after_uuid and SEED_RE.search(text):
+            continue  # our seed header, not a real turn
+        out.append({
+            "uuid": rec.get("uuid") or "",
+            "ts": rec.get("timestamp") or "",
+            "role": "user" if rec.get("type") == "user" else "assistant",
+            "text": text,
+        })
+    return out
+
+
+def compose_comment(messages: list[dict], issue: dict | None) -> str:
+    ident = (issue or {}).get("identifier") or ""
+    head = f"## CC GUI 续聊同步（Claude Code 会话）\n\n"
+    if ident:
+        head += f"来自 Multica issue **{ident}** 的 IDE 会话续聊，共 {len(messages)} 条消息：\n\n"
+    body = [head]
+    for m in messages:
+        who = "**You (CC GUI)**" if m["role"] == "user" else "**Claude Code**"
+        body.append(f"### {who}\n\n{m['text']}\n")
+    return "\n".join(body).rstrip() + "\n"
+
+
+def sync_watermark(issue_id: str) -> dict | None:
+    entry = load_state().get("sync_watermarks", {}).get(issue_id)
+    if not entry or not Path(entry.get("session") or "").is_file():
+        return None
+    return entry
+
+
+def set_sync_watermark(issue_id: str, session: str, last_uuid: str) -> None:
+    state = load_state()
+    state.setdefault("sync_watermarks", {})[issue_id] = {"session": session, "last_uuid": last_uuid}
+    save_state(state)
+
+
+def sync_back(issue_id: str, session_path: str, issue: dict | None) -> dict:
+    """Post the CC GUI conversation back to the Multica issue as one comment.
+    Re-syncing only carries messages after the last sync (watermark)."""
+    entry = sync_watermark(issue_id)
+    after = entry.get("last_uuid") if entry and entry.get("session") == session_path else None
+    messages = extract_session_messages(session_path, after)
+    if not messages:
+        return {"ok": True, "comment_id": None, "posted": 0,
+                "message": "没有新消息可同步（已全部同步过）"}
+    content = compose_comment(messages, issue)
+    tmp = Path(HERE) / f".sync-{uuid.uuid4().hex[:8]}.md"
+    tmp.write_text(content, encoding="utf-8")
+    try:
+        cli = detect_cli()
+        profile = detect_profile(None)
+        workspace = detect_workspace(cli, profile)
+        out = run_cli(cli, ["issue", "comment", "add", issue_id, "--content-file", str(tmp),
+                            "--allow-external-file", "--profile", profile,
+                            "--workspace-id", workspace, "--output", "json"])
+        data = json.loads(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    comment_id = data.get("id") if isinstance(data, dict) else None
+    set_sync_watermark(issue_id, session_path, messages[-1]["uuid"])
+    return {"ok": True, "comment_id": comment_id, "posted": len(messages)}
+
+
 def fetch_issue(cli: str, profile: str, workspace: str, hint: str | None) -> dict | None:
     if not hint:
         return None
@@ -644,6 +773,9 @@ class Handler(BaseHTTPRequestHandler):
                 messages = fetch_run_messages(cli, profile, workspace, run_id, issue_id)
                 self._json(200, {"messages": messages})
                 return
+            if parsed.path == "/api/sessions":
+                self._json(200, {"sessions": scan_sessions()})
+                return
             self._json(404, {"error": "not found"})
         except Exception as e:
             self._json(502, {"error": str(e)})
@@ -655,6 +787,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if parsed.path == "/api/export":
                 self._handle_export(body)
+                return
+            if parsed.path == "/api/syncback":
+                self._handle_syncback(body)
                 return
             self._json(404, {"error": "not found"})
         except Exception as e:
@@ -736,6 +871,22 @@ class Handler(BaseHTTPRequestHandler):
             "session_file": str(out_path),
             "cwd": cwd,
         })
+
+    def _handle_syncback(self, body: dict):
+        session_file = (body.get("session_file") or "").strip()
+        issue_id = (body.get("issue_id") or "").strip()
+        if not session_file or not Path(session_file).is_file():
+            self._json(400, {"error": "session_file must be an existing Claude Code session file"})
+            return
+        if not issue_id:
+            self._json(400, {"error": "issue_id required"})
+            return
+        cli = detect_cli()
+        profile = detect_profile(None)
+        workspace = detect_workspace(cli, profile)
+        issue = fetch_issue(cli, profile, workspace, issue_id)
+        result = sync_back(issue_id, session_file, issue)
+        self._json(200, result)
 
 
 def init_cert() -> int:

@@ -228,6 +228,16 @@
     </div>
   </div>
 
+  <div class="card">
+    <div class="row">
+      <select id="sessionSel" class="grow"><option value="">选择 CC GUI 会话文件…</option></select>
+      <select id="syncIssueSel"><option value="">选择 issue…</option></select>
+      <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
+    </div>
+    <div class="hint">在 IDEA 的 CC GUI 里续聊后，把这段对话以评论形式发回 Multica issue（只发新增消息，重复同步不会重复发）。会话文件自动列出，issue 一般自动识别。</div>
+    <div id="syncOut"></div>
+  </div>
+
   <div id="detail" hidden>
     <div id="exportOut"></div>
     <div class="divider">消息流</div>
@@ -589,8 +599,86 @@
     if (ev.key === "Enter") $("savePathBtn").onclick();
   });
 
+  function loadSessions() {
+    jfetch("/api/sessions").then(function (res) {
+      if (!res.ok || !res.data || !res.data.sessions) return;
+      var sel = $("sessionSel");
+      sel.innerHTML = '<option value="">选择 CC GUI 会话文件…</option>';
+      res.data.sessions.forEach(function (s) {
+        var opt = document.createElement("option");
+        opt.value = s.path;
+        opt.textContent = (s.issue_hint ? s.issue_hint + " · " : "（非桥接导出）· ") +
+          s.project + " · " + s.mtime;
+        opt.title = s.path;
+        sel.appendChild(opt);
+      });
+    });
+  }
+
+  function fillSyncIssue(hint) {
+    var sel = $("syncIssueSel");
+    var match = null;
+    (state.issues || []).forEach(function (i) {
+      if (i.identifier === hint) match = i;
+    });
+    sel.innerHTML = '<option value="">选择 issue…</option>';
+    if (match) {
+      var opt = document.createElement("option");
+      opt.value = match.id;
+      opt.textContent = match.identifier + " · " + match.title;
+      sel.appendChild(opt);
+      sel.value = match.id;
+    }
+  }
+
+  $("sessionSel").onchange = function () {
+    var path = this.value;
+    $("syncBackBtn").disabled = !path || !$("syncIssueSel").value;
+    if (!path) return;
+    var opt = this.options[this.selectedIndex];
+    var hint = opt.textContent.indexOf("（非桥接导出）") === -1 ?
+      opt.textContent.split(" · ")[0] : "";
+    if (hint) fillSyncIssue(hint);
+  };
+
+  $("syncIssueSel").onchange = function () {
+    $("syncBackBtn").disabled = !this.value || !$("sessionSel").value;
+  };
+
+  $("syncBackBtn").onclick = function () {
+    var path = $("sessionSel").value;
+    var issueId = $("syncIssueSel").value;
+    if (!path || !issueId) return;
+    var btn = this;
+    var old = btn.textContent;
+    btn.disabled = true; btn.textContent = "同步中…";
+    jfetch("/api/syncback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_file: path, issue_id: issueId })
+    }).then(function (res) {
+      btn.disabled = false; btn.textContent = old;
+      var out = $("syncOut");
+      if (res.ok && res.data && res.data.ok) {
+        if (res.data.posted > 0) {
+          out.className = "export-out ok";
+          out.innerHTML = "<b>已同步 " + res.data.posted + " 条消息到 Multica 评论</b>" +
+            (res.data.comment_id ? '<code></code>' : "");
+          if (res.data.comment_id) out.querySelector("code").textContent = res.data.comment_id;
+        } else {
+          out.className = "export-out";
+          out.innerHTML = "<b>没有新消息</b>，全部同步过";
+        }
+      } else {
+        out.className = "export-out err";
+        out.innerHTML = "同步失败：" + JSON.stringify((res.data && res.data.error) || "未知错误");
+      }
+    });
+  };
+
   renderSavedPaths();
   loadIssues();
+  loadSessions();
 </script>
 </body>
 </html>
