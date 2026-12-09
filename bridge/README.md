@@ -1,4 +1,4 @@
-# Multica → Claude Code 会话桥 使用教程
+# MCB · Multica → Claude Code 会话桥 使用教程
 
 把 Multica 上某次 agent 运行的完整对话导出为 Claude Code 会话，直接在 IDEA 的 Claude Code 插件里续聊：上下文完整、可以点选代码行、不重灌 issue、不重跑任务。
 

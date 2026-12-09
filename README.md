@@ -1,4 +1,4 @@
-# Claude 会话桥（Multica 私有插件）
+# MCB · Multica Claude 会话桥（multica-claude-brage）
 
 把 Multica 上的 agent 运行导出为 Claude Code 会话：**不用重跑、不用重新注入上下文**，IDEA 的 Claude Code 插件里带着完整对话续聊。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mirror-validation of the Claude 会话桥 plugin manifest + publish bundle.
+"""Mirror-validation of the MCB（Multica Claude 会话桥）plugin manifest + publish bundle.
 
 Checks the same constraints server/pkg/plugincontract enforces (no Go toolchain
 on this machine, so this mirrors the rules read from manifest.go / bundle.go):

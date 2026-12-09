@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude 会话桥 — 本地 companion 服务。
+"""MCB（Multica Claude 会话桥）— 本地 companion 服务。
 
 Multica 插件 surface（浏览器 iframe）无法直接写本机文件，这个服务补上那一半：
 在 127.0.0.1 上跑一个 HTTPS 服务，surface 通过它读取运行/消息并导出 Claude Code
