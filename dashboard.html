@@ -235,6 +235,11 @@
   .issue-dd-ph:hover { background: transparent; }
   .issue-dd-empty { padding: 10px 9px; font-size: 12.5px; color: var(--red); cursor: default; }
   .issue-dd-empty:hover { background: transparent; }
+  .issue-dd-foot { font-size: 11.5px; color: var(--muted); padding: 4px 9px 2px; }
+  .issue-dd-menu > input { width: 100%; box-sizing: border-box; font-size: 12.5px; padding: 7px 10px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg);
+    outline: none; margin-bottom: 6px; }
+  .issue-dd-menu > input:focus { border-color: var(--accent); }
     border: 1px solid var(--line); border-radius: 6px; background: var(--card);
     color: var(--fg); outline: none; }
   .el-pager-jumper input { width: 72px; height: 30px; text-align: center; font-size: 12px;
@@ -263,14 +268,16 @@
   <div class="main">
   <div class="card">
     <div class="row">
-      <div class="search grow"><input id="issueSearch" placeholder="搜索 issue（编号或标题关键词）"></div>
-      <div class="issue-dd" id="issueDd">
+      <div class="issue-dd grow" id="issueDd">
         <button type="button" class="issue-dd-btn" id="issueDdBtn"><span class="txt" id="issueDdTxt">选择 issue…</span><span class="caret">▼</span></button>
-        <div class="issue-dd-menu" id="issueDdMenu"></div>
+        <div class="issue-dd-menu" id="issueDdMenu">
+          <input id="issueSearch" placeholder="搜索 issue（编号或标题关键词）" autocomplete="off">
+          <div id="issueDdItems"></div>
+          <div class="issue-dd-foot" id="issueDdFoot"></div>
+        </div>
       </div>
       <button id="refreshBtn">刷新</button>
     </div>
-    <div class="hint" id="issueCount"></div>
   </div>
 
   <div id="noIssueHint" class="card empty">选择一个 issue 后，这里显示运行列表与导出入口</div>
@@ -545,22 +552,22 @@
   }
 
   function renderIssueOptions(filter) {
-    var menu = $("issueDdMenu");
+    var box = $("issueDdItems");
     var f = (filter || "").trim().toLowerCase();
     var list = state.issues.filter(function (issue) {
       if (!f) return true;
       return ((issue.identifier || "") + " " + (issue.title || "")).toLowerCase().indexOf(f) !== -1;
     });
-    menu.innerHTML = "";
+    box.innerHTML = "";
     var ph = document.createElement("div");
     ph.className = "issue-dd-ph";
     ph.textContent = f ? ("选择 issue…（" + list.length + "/" + state.issues.length + " 个匹配）") : "选择 issue…";
-    menu.appendChild(ph);
+    box.appendChild(ph);
     if (!list.length) {
       var empty = document.createElement("div");
       empty.className = "issue-dd-empty";
       empty.textContent = "没有匹配的 issue";
-      menu.appendChild(empty);
+      box.appendChild(empty);
     }
     list.forEach(function (issue) {
       var item = document.createElement("div");
@@ -571,19 +578,17 @@
         '<span class="ttl">' + escapeHtml((issue.title || "").slice(0, 60)) + "</span>";
       item.onclick = function () {
         state.issueId = issue.id;
-        issueSelected();
         $("issueSearch").value = "";
-        renderIssueOptions("");
+        issueSelected();
       };
-      menu.appendChild(item);
+      box.appendChild(item);
     });
-    $("issueCount").innerHTML = f
+    $("issueDdFoot").innerHTML = f
       ? (list.length ? "匹配 " + list.length + " / " + state.issues.length + " 个 issue" : '<span style="color:var(--red)">没有匹配的 issue</span>')
       : "";
     if (list.length === 1 && !state.issueId) {
       state.issueId = list[0].id;
       issueSelected();
-      renderIssueOptions("");
     }
   }
 
@@ -621,7 +626,7 @@
   function loadIssues() {
     jfetch("/api/issues").then(function (res) {
       if (!res.ok || !res.data || !res.data.issues) {
-        $("issueDdMenu").innerHTML = '<div class="issue-dd-empty">读取失败，点刷新重试</div>';
+        $("issueDdItems").innerHTML = '<div class="issue-dd-empty">读取失败，点刷新重试</div>';
         return;
       }
       state.issues = res.data.issues;
@@ -679,7 +684,7 @@
     });
   });
 
-  function openIssueDd() { $("issueDd").classList.add("open"); }
+  function openIssueDd() { $("issueDd").classList.add("open"); $("issueSearch").focus(); }
   function closeIssueDd() { $("issueDd").classList.remove("open"); }
   $("issueDdBtn").onclick = function (ev) {
     ev.stopPropagation();
