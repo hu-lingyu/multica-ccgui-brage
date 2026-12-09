@@ -625,14 +625,18 @@ def fetch_issue(cli: str, profile: str, workspace: str, hint: str | None) -> dic
     return json.loads(out)
 
 
-def fetch_issues(cli: str, profile: str, workspace: str) -> list[dict]:
+def fetch_issues(cli: str, profile: str, workspace: str, assignee_id: str | None = None) -> list[dict]:
     issues: list[dict] = []
     offset = 0
     while True:
-        out = run_cli(
-            cli,
-            ["issue", "list", "--profile", profile, "--workspace-id", workspace, "--limit", "100", "--offset", str(offset)],
-        )
+        args = [
+            "issue", "list", "--profile", profile, "--workspace-id", workspace,
+            "--limit", "100", "--offset", str(offset),
+        ]
+        if assignee_id:
+            # Narrow to "my tasks": issues assigned to the current account.
+            args += ["--assignee-id", assignee_id]
+        out = run_cli(cli, args)
         data = json.loads(out)
         if isinstance(data, dict):
             page = data.get("issues") or []
@@ -646,6 +650,18 @@ def fetch_issues(cli: str, profile: str, workspace: str) -> list[dict]:
             break
         offset += len(page)
     return issues
+
+
+def current_user_id(profile: str) -> str | None:
+    """Current account's user id from the profile's .desktop-user-id file."""
+    uid_file = Path.home() / ".multica" / "profiles" / profile / ".desktop-user-id"
+    try:
+        uid = uid_file.read_text(encoding="utf-8").strip()
+        if uid:
+            return uid
+    except Exception:
+        pass
+    return None
 
 
 def load_state() -> dict:
@@ -770,7 +786,8 @@ class Handler(BaseHTTPRequestHandler):
                 cli = detect_cli()
                 profile = detect_profile(None)
                 workspace = detect_workspace(cli, profile)
-                issues = fetch_issues(cli, profile, workspace)
+                assignee_id = current_user_id(profile)
+                issues = fetch_issues(cli, profile, workspace, assignee_id)
                 self._json(200, {"issues": issues})
                 return
             if parsed.path == "/api/runs":
