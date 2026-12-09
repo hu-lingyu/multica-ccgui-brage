@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "key": "ai.multica.claude-bridge",
+  "name": "Claude 会话桥",
+  "description": "把 Multica 上的 agent 运行导出为 Claude Code 会话：在 issue 页面直接浏览消息流，一键导出，IDEA 的 Claude Code 插件里即可带着完整上下文续聊，无需重跑。",
+  "version": "0.1.0",
+  "author": { "name": "local" },
+  "scopes": ["issues:read", "net:127.0.0.1"],
+  "contributes": {
+    "config": {
+      "fields": [
+        {
+          "type": "string",
+          "label": "项目路径（IDEA 打开的工程目录）",
+          "description": "导出的 Claude Code 会话挂在这个真实路径下；IDEA 里打开该工程即可看到会话列表。",
+          "required": true,
+          "placeholder": "D:\\dev-your-project\\Multica"
+        }
+      ]
+    },
+    "surfaces": [
+      {
+        "key": "claude-sessions",
+        "type": "issue_panel",
+        "name": "Claude 会话",
+        "entry": "ui/main.js",
+        "platforms": ["web", "desktop"]
+      }
+    ]
+  }
+}

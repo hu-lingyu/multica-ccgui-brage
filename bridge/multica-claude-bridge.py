@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Multica -> Claude Code session bridge.
+
+Exports a Multica run's message log (via `multica issue run-messages`) into a
+Claude Code session JSONL under ~/.claude/projects/<encoded-cwd>/, so the
+conversation shows up in IDEA's Claude Code plugin and can be resumed with
+full context — no full re-run, no context re-injection.
+
+The exported session is a normal Claude Code session: open IDEA at --cwd,
+pick the session (named after the Multica issue), and continue from the
+exact code state the agent reached.
+
+Usage:
+  python multica-claude-bridge.py <run-id> --cwd D:\\path\\to\\project
+  python multica-claude-bridge.py --issue ISSUE-123 --run 01a2599a --cwd D:\\proj
+  python multica-claude-bridge.py <run-id> --cwd D:\\proj --out C:\\custom.jsonl
+
+Requires the multica CLI on PATH or via --cli. Only stdlib is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+CLAUDE_VERSION = "2.1.309"
+NAMESPACE = uuid.UUID("a3c2e7b1-4d5b-4f6a-9c8d-2e1f0a9b8c7d")
+
+DEFAULT_CLI_CANDIDATES = [
+    str(Path.home() / "AppData/Local/Programs/@multicadesktop/resources/app.asar.unpacked/resources/bin/multica.exe"),
+    "multica",
+]
+
+
+def run_cli(cli: str, args: list[str]) -> str:
+    """Run the multica CLI, return stdout. Raise on failure."""
+    cmd = [cli, *args, "--output", "json"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError(f"multica {' '.join(args[:2])} failed: {detail[-1] if detail else 'unknown error'}")
+    return proc.stdout
+
+
+def detect_cli(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    for cand in DEFAULT_CLI_CANDIDATES:
+        if os.path.isfile(cand):
+            return cand
+    found = shutil_which("multica")
+    if found:
+        return found
+    raise RuntimeError(
+        "multica CLI not found. Pass --cli <path> (bundled copy: "
+        "%LOCALAPPDATA%\\Programs\\@multicadesktop\\resources\\app.asar.unpacked\\resources\\bin\\multica.exe)"
+    )
+
+
+def shutil_which(name: str) -> str | None:
+    for p in os.environ.get("PATH", "").split(os.pathsep):
+        cand = Path(p) / name
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def detect_profile(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    env = os.environ.get("MULTICA_PROFILE")
+    if env:
+        return env
+    root = Path.home() / ".multica" / "profiles"
+    if not root.is_dir():
+        raise RuntimeError(f"no multica profiles under {root}")
+    profiles = sorted(d.name for d in root.iterdir() if d.is_dir())
+    if not profiles:
+        raise RuntimeError("no multica profiles found")
+    if len(profiles) == 1:
+        return profiles[0]
+    desktop = [p for p in profiles if p.startswith("desktop-")]
+    if len(desktop) == 1:
+        return desktop[0]
+    # Several desktop profiles: prefer the one with a live daemon, then the one
+    # matching the desktop app's configured server.
+    desktop_json = Path.home() / ".multica" / "desktop.json"
+    preferred = None
+    if desktop_json.is_file():
+        try:
+            api_url = json.loads(desktop_json.read_text(encoding="utf-8")).get("apiUrl", "")
+            if api_url:
+                host = api_url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+                preferred = next((p for p in desktop if host in p), None)
+        except Exception:
+            pass
+    for p in (preferred,) + tuple(desktop):
+        pid_file = Path.home() / ".multica" / "profiles" / p / "daemon.pid"
+        if pid_file.is_file():
+            try:
+                pid = int(pid_file.read_text().strip())
+                if pid > 0:
+                    import ctypes
+
+                    kernel32 = ctypes.windll.kernel32
+                    handle = kernel32.OpenProcess(0x1000, False, pid)
+                    if handle:
+                        kernel32.CloseHandle(handle)
+                        return p
+            except Exception:
+                pass
+    raise RuntimeError(
+        "multiple profiles found; pass --profile (available: " + ", ".join(profiles) + ")"
+    )
+
+
+def detect_workspace(cli: str, profile: str, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    try:
+        out = run_cli(cli, ["workspace", "list", "--profile", profile])
+        data = json.loads(out)
+        if isinstance(data, list) and len(data) == 1:
+            return data[0]["id"]
+    except Exception:
+        pass
+    raise RuntimeError(
+        "cannot resolve a single workspace; pass --workspace-id "
+        "(run `multica workspace list --profile <name> --output json` to see yours)"
+    )
+
+
+def project_dir_name(cwd: str) -> str:
+    """Mirror Claude Code's own project-dir encoding: each non-alphanumeric char -> '-'."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
+def session_id_for(task_id: str) -> str:
+    return str(uuid.uuid5(NAMESPACE, "multica-bridge:" + task_id))
+
+
+def issue_context_prompt(issue: dict) -> str:
+    title = issue.get("title") or "(untitled issue)"
+    desc = (issue.get("description") or "").strip()
+    parts = [f"[Multica issue {issue.get('identifier') or issue.get('id')}] {title}"]
+    if desc:
+        parts.append(desc)
+    parts.append(
+        "\n\n---\nThe following is the exported transcript of the Multica agent run on this "
+        "issue. Continue the work in this IDE session with full context."
+    )
+    return "\n".join(parts)
+
+
+def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str) -> list[dict]:
+    """Transform Multica TaskMessagePayload records into Claude Code JSONL lines."""
+    lines: list[dict] = []
+    parent: str | None = None
+
+    def emit(rec: dict) -> None:
+        nonlocal parent
+        rec["parentUuid"] = parent
+        rec["sessionId"] = session
+        rec["cwd"] = cwd
+        rec["version"] = CLAUDE_VERSION
+        rec["gitBranch"] = "HEAD"
+        rec["isSidechain"] = False
+        lines.append(rec)
+        parent = rec["uuid"]
+
+    def stamp(rec: dict, ts: str) -> dict:
+        rec["uuid"] = str(uuid.uuid4())
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            rec["timestamp"] = dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        except ValueError:
+            rec["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return rec
+
+    # Opening user turn: the issue itself (the run-messages log only carries the
+    # agent's side of the conversation).
+    if issue is not None:
+        emit(
+            stamp(
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": issue_context_prompt(issue)}],
+                    },
+                },
+                "",
+            )
+        )
+
+    pending_text: list[str] = []
+
+    def flush_text() -> None:
+        nonlocal pending_text
+        if not pending_text:
+            return
+        emit(
+            stamp(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "\n\n".join(pending_text).strip()}],
+                    },
+                },
+                "",
+            )
+        )
+        pending_text = []
+
+    for m in messages:
+        ts = m.get("created_at") or ""
+        mtype = m.get("type")
+        if mtype == "tool_use":
+            flush_text()
+            inp = m.get("input") or {}
+            if not isinstance(inp, dict):
+                inp = {"value": inp}
+            call_id = m.get("call_id") or str(uuid.uuid4())
+            emit(
+                stamp(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": call_id,
+                                    "name": m.get("tool") or "unknown",
+                                    "input": inp,
+                                }
+                            ],
+                        },
+                    },
+                    ts,
+                )
+            )
+        elif mtype == "tool_result":
+            flush_text()
+            out = m.get("output")
+            if not isinstance(out, str):
+                out = json.dumps(out, ensure_ascii=False) if out is not None else ""
+            if m.get("output_truncated") is True:
+                out += "\n[output truncated by Multica]"
+            emit(
+                stamp(
+                    {
+                        "type": "user",
+                        "message": {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": m.get("call_id") or "",
+                                    "content": out,
+                                }
+                            ],
+                        },
+                    },
+                    ts,
+                )
+            )
+        elif mtype == "text":
+            pending_text.append(m.get("content") or "")
+        elif mtype == "error":
+            flush_text()
+            emit(
+                stamp(
+                    {
+                        "type": "user",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "text", "text": f"[run error] {m.get('content') or ''}"}],
+                        },
+                    },
+                    ts,
+                )
+            )
+        else:
+            flush_text()
+            emit(
+                stamp(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": f"[{mtype}] {m.get('content') or ''}"}],
+                        },
+                    },
+                    ts,
+                )
+            )
+
+    flush_text()
+    return lines
+
+
+def fetch_issue(cli: str, profile: str, workspace: str, issue_hint: str | None, messages: list[dict]) -> dict | None:
+    """Resolve the issue behind a run when the caller didn't pass --issue."""
+    issue_id = None
+    for m in messages:
+        if m.get("issue_id"):
+            issue_id = m["issue_id"]
+            break
+    hint = issue_hint or issue_id
+    if not hint:
+        return None
+    out = run_cli(cli, ["issue", "get", "--profile", profile, "--workspace-id", workspace, hint])
+    return json.loads(out)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run_id", nargs="?", help="Multica run (task) id, full or short")
+    ap.add_argument("--issue", help="Multica issue id or key (ISSUE-123); also used to scope a short run id")
+    ap.add_argument("--run", dest="run_alt", help="Run id when --issue is passed positionally instead")
+    ap.add_argument("--cwd", required=True, help="Real project path the session must live in (IDE project root)")
+    ap.add_argument("--out", help="Output JSONL path (default: ~/.claude/projects/<encoded-cwd>/<session>.jsonl)")
+    ap.add_argument("--cli", help="Path to the multica CLI")
+    ap.add_argument("--profile", help="Multica profile name (default: auto-detect)")
+    ap.add_argument("--workspace-id", help="Workspace id (default: auto-detect)")
+    ap.add_argument("--no-issue-context", action="store_true", help="Skip the opening issue prompt")
+    args = ap.parse_args()
+
+    cli = detect_cli(args.cli)
+    profile = detect_profile(args.profile)
+    workspace = detect_workspace(cli, profile, args.workspace_id)
+
+    run_id = args.run_id or args.run_alt
+    if not run_id:
+        ap.error("pass a run id (or --issue <key> --run <run-id>)")
+
+    cmd_args = ["issue", "run-messages", "--profile", profile, "--workspace-id", workspace]
+    if args.issue:
+        cmd_args += ["--issue", args.issue]
+    cmd_args.append(run_id)
+
+    try:
+        messages = json.loads(run_cli(cli, cmd_args))
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if not isinstance(messages, list):
+        print("error: unexpected run-messages payload", file=sys.stderr)
+        return 1
+
+    issue = None if args.no_issue_context else fetch_issue(cli, profile, workspace, args.issue, messages)
+    task_id = messages[0].get("task_id", run_id) if messages else run_id
+
+    session = session_id_for(task_id)
+    cwd = os.path.abspath(args.cwd)
+    if not Path(cwd).is_dir():
+        print(f"error: --cwd must be an existing directory: {cwd}", file=sys.stderr)
+        return 1
+
+    lines = build_lines(messages, issue, task_id, cwd, session)
+
+    out_path = Path(args.out) if args.out else (
+        Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+        for rec in lines:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    print(f"wrote {len(lines)} messages -> {out_path}")
+    print(f"session id: {session}")
+    print(f"to resume: cd /d {cwd} && claude --resume {session}")
+    print("in IDEA: open the project at the path above; the session appears in Claude Code's session list")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

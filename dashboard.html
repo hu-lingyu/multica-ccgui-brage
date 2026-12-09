@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude 会话桥 · 本地面板</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f4f8;
+    --card: #ffffff;
+    --fg: #1c2333;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #4f6ef7;
+    --accent-soft: rgba(79,110,247,.12);
+    --green: #2fa36b;
+    --green-soft: rgba(47,163,107,.14);
+    --red: #d9534f;
+    --red-soft: rgba(217,83,79,.12);
+    --amber: #c98a1b;
+    --amber-soft: rgba(201,138,27,.14);
+    --code-bg: rgba(127,127,127,.09);
+    --shadow: 0 1px 2px rgba(16,24,40,.05), 0 4px 14px rgba(16,24,40,.06);
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141821;
+      --card: #1d2230;
+      --fg: #e6e9f2;
+      --muted: #8b93a7;
+      --line: #2a3040;
+      --accent: #7b93ff;
+      --accent-soft: rgba(123,147,255,.16);
+      --green: #4ec98a;
+      --green-soft: rgba(78,201,138,.16);
+      --red: #f08a87;
+      --red-soft: rgba(240,138,135,.14);
+      --amber: #e5b567;
+      --amber-soft: rgba(229,181,103,.16);
+      --code-bg: rgba(127,127,127,.14);
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 18px rgba(0,0,0,.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font: 14px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif;
+    margin: 0; padding: 24px 20px 48px;
+    background: var(--bg); color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1560px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .logo {
+    width: 40px; height: 40px; border-radius: 11px; flex: none;
+    background: linear-gradient(135deg, var(--accent), #9b6cf5);
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 18px;
+    box-shadow: var(--shadow);
+  }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+  .sub { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow);
+    padding: 18px; margin-bottom: 16px;
+  }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 200px; }
+  select, input {
+    font: inherit; color: var(--fg); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  select { min-width: 380px; cursor: pointer; }
+  .search { position: relative; }
+  .search input { width: 100%; padding-left: 32px; }
+  .search::before {
+    content: "🔍"; position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+    font-size: 12px; opacity: .5; pointer-events: none;
+  }
+  button {
+    font: inherit; font-weight: 600; color: var(--fg); cursor: pointer;
+    background: var(--bg); border: 1px solid var(--line);
+    border-radius: 9px; padding: 9px 16px; transition: all .15s;
+  }
+  button:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  button.primary {
+    background: linear-gradient(135deg, var(--accent), #7b5cf0);
+    color: #fff; border: none; box-shadow: 0 2px 8px var(--accent-soft);
+  }
+  button.primary:hover { filter: brightness(1.08); color: #fff; }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary:disabled { filter: grayscale(.4); }
+  .hint { font-size: 12px; color: var(--muted); margin: 12px 0 0; }
+  .hint b { color: var(--fg); }
+  .runs { display: flex; flex-direction: column; gap: 8px; }
+  .run {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px;
+    cursor: pointer; transition: all .15s; background: transparent;
+  }
+  .run:hover { background: var(--accent-soft); border-color: var(--accent); transform: translateY(-1px); }
+  .run.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .run .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  .run.running .dot { background: var(--green); animation: pulse 1.6s ease-out infinite; }
+  .run.failed .dot { background: var(--red); }
+  .run.completed .dot, .run.queued .dot, .run.pending .dot, .run.created .dot, .run.started .dot { background: var(--amber); }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 var(--green-soft); } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  .run .meta { flex: 1; min-width: 0; }
+  .run .title { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .run span { font-size: 11.5px; color: var(--muted); }
+  .run .arrow { opacity: 0; color: var(--accent); transition: opacity .15s; font-size: 15px; }
+  .run:hover .arrow, .run.sel .arrow { opacity: 1; }
+  .badge {
+    display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 9px;
+    border-radius: 999px; margin-right: 6px; flex: none;
+  }
+  .badge.ok { background: var(--green-soft); color: var(--green); }
+  .badge.bad { background: var(--red-soft); color: var(--red); }
+  .badge.warn { background: var(--amber-soft); color: var(--amber); }
+  .empty { padding: 22px; text-align: center; color: var(--muted); font-size: 13px; }
+  .msg {
+    border: 1px solid var(--line); border-left: 3px solid var(--muted);
+    border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; background: var(--bg);
+  }
+  .msg.tool_use { border-left-color: var(--accent); }
+  .msg.tool_result { border-left-color: var(--green); }
+  .msg .tool-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .msg .tool-head b { white-space: nowrap; font-size: 12.5px; }
+  .tag { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 5px; letter-spacing: .4px; }
+  .tag.tu { background: var(--accent-soft); color: var(--accent); }
+  .tag.tr { background: var(--green-soft); color: var(--green); }
+  .tag.tx { background: var(--code-bg); color: var(--muted); }
+  .msg pre {
+    font: 11.5px/1.55 ui-monospace, Consolas, monospace; background: var(--code-bg);
+    border-radius: 8px; padding: 9px 11px; margin: 8px 0 0;
+    white-space: pre-wrap; max-height: 190px; overflow: auto; color: var(--fg);
+  }
+  .msg .text { white-space: pre-wrap; }
+  .export-out { border-radius: 10px; padding: 12px 14px; margin-top: 12px; font-size: 13px; }
+  .export-out.ok { background: var(--green-soft); border: 1px solid rgba(47,163,107,.3); }
+  .export-out.err { background: var(--red-soft); border: 1px solid rgba(217,83,79,.3); }
+  .export-out code { display: block; font: 11px ui-monospace, Consolas, monospace; margin-top: 6px; opacity: .8; word-break: break-all; }
+  .pager { display: flex; align-items: center; gap: 10px; margin: 14px 0 10px; }
+  .pager .info { flex: 1; text-align: center; font-size: 12px; color: var(--muted); }
+  .divider { display: flex; align-items: center; gap: 10px; margin: 18px 0 12px; color: var(--muted); font-size: 12px; }
+  .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .layout { display: flex; gap: 18px; align-items: flex-start; }
+  .main { flex: 1; min-width: 0; }
+  .side { width: 600px; flex: none; }
+  @media (max-width: 980px) { .layout { flex-direction: column; } .side { width: 100%; } }
+  .side h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+  .saved-row {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
+    margin-bottom: 6px; background: var(--bg); cursor: pointer; transition: all .15s;
+  }
+  .saved-row:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .saved-row .p {
+    flex: 1; min-width: 0;
+    font: 11.5px/1.45 ui-monospace, Consolas, monospace;
+    word-break: break-all;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .saved-row button {
+    flex: none; padding: 3px 8px; font-size: 11px; border-radius: 6px;
+  }
+  .side-actions { display: flex; gap: 8px; margin-bottom: 12px; }
+  .side-actions input { flex: 1; min-width: 0; font-size: 12px; padding: 7px 10px; }
+  .side-actions button { padding: 7px 10px; font-size: 12px; white-space: nowrap; }
+  .side-empty { font-size: 12px; color: var(--muted); padding: 8px 2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">C</div>
+    <div>
+      <h1>Claude 会话桥</h1>
+      <div class="sub">Multica 运行 → Claude Code 会话（纯本地，不依赖服务器插件）</div>
+    </div>
+  </header>
+
+  <div class="layout">
+  <div class="main">
+  <div class="card">
+    <div class="row">
+      <div class="search grow"><input id="issueSearch" placeholder="搜索 issue（编号或标题关键词）"></div>
+      <select id="issueSel"><option value="">选择 issue…</option></select>
+      <button id="refreshBtn">刷新</button>
+    </div>
+    <div class="hint" id="issueCount"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="cwdTop" class="grow cwd-input" placeholder="项目路径（IDEA 打开的工程目录）">
+      <button id="exportOneTop" class="export-one" disabled>导出此运行</button>
+      <button id="exportAllTop" class="primary export-all" disabled>合并导出全部运行</button>
+    </div>
+    <div class="hint">导出后：在 IDEA 打开上面的项目目录，CC GUI 右上角钟表图标的历史列表里即可看到，直接续聊。「合并导出」把该 issue 的所有运行按时间先后拼成<b>一个</b>会话。</div>
+  </div>
+
+  <div class="card">
+    <div class="runs" id="runs"><div class="empty">先选一个 issue</div></div>
+    <div class="pager" id="runPager" hidden>
+      <button id="runPrev">‹ 上一页</button>
+      <span class="info" id="runPageInfo"></span>
+      <button id="runNext">下一页 ›</button>
+      <select id="runPageSize">
+        <option value="3">3 个/页</option>
+        <option value="5">5 个/页</option>
+        <option value="10" selected>10 个/页</option>
+        <option value="20">20 个/页</option>
+        <option value="50">50 个/页</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="cwdBottom" class="grow cwd-input" placeholder="项目路径（IDEA 打开的工程目录）">
+      <button id="exportOneBottom" class="export-one" disabled>导出此运行</button>
+      <button id="exportAllBottom" class="primary export-all" disabled>合并导出全部运行</button>
+    </div>
+  </div>
+
+  <div id="detail" hidden>
+    <div id="exportOut"></div>
+    <div class="divider">消息流</div>
+    <div class="pager">
+      <button id="prevPage">‹ 上一页</button>
+      <span class="info" id="pageInfo"></span>
+      <button id="nextPage">下一页 ›</button>
+      <select id="pageSize">
+        <option value="3">3 条/页</option>
+        <option value="5">5 条/页</option>
+        <option value="10" selected>10 条/页</option>
+        <option value="20">20 条/页</option>
+        <option value="50">50 条/页</option>
+      </select>
+    </div>
+    <div id="messages"></div>
+  </div>
+  </div>
+
+  <div class="side card">
+    <h2>我的路径</h2>
+    <div class="side-actions">
+      <input id="savePathInput" placeholder="粘贴路径后保存">
+      <button id="savePathBtn">保存</button>
+    </div>
+    <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
+    <div class="hint">点击路径填入导出框；「复制」方便粘贴到别处。</div>
+  </div>
+  </div>
+</div>
+
+<script>
+  var state = { runs: [], selected: null, counts: {}, issues: [], issueId: null,
+    msgs: [], page: 1, pageSize: 10, runPage: 1, runPageSize: 10 };
+
+  function $(id) { return document.getElementById(id); }
+
+  function jfetch(url, opts) {
+    return fetch(url, opts).then(function (r) {
+      return r.json().then(function (d) { return { ok: r.ok, data: d }; }, function () { return { ok: r.ok, data: null }; });
+    }, function () { return { ok: false, data: null }; });
+  }
+
+  var STATUS_CN = { running: "进行中", failed: "失败", completed: "已完成", queued: "排队中",
+    cancelled: "已取消", error: "失败", pending: "等待中", created: "等待中", started: "进行中" };
+
+  function badgeClass(status) {
+    if (status === "running" || status === "started") return "ok";
+    if (status === "failed" || status === "error" || status === "cancelled") return "bad";
+    return "warn";
+  }
+
+  function renderRuns() {
+    var box = $("runs");
+    box.innerHTML = "";
+    if (!state.runs.length) {
+      $("runPager").hidden = true;
+      box.innerHTML = '<div class="empty">该 issue 还没有运行</div>';
+      return;
+    }
+    var pages = Math.max(1, Math.ceil(state.runs.length / state.runPageSize));
+    if (state.runPage > pages) state.runPage = pages;
+    var slice = state.runs.slice((state.runPage - 1) * state.runPageSize, state.runPage * state.runPageSize);
+    slice.forEach(function (run, idx) {
+      var i = (state.runPage - 1) * state.runPageSize + idx + 1;
+      var d = document.createElement("div");
+      d.className = "run " + (run.status || "") + (state.selected && state.selected.id === run.id ? " sel" : "");
+      d.onclick = function () { selectRun(run); };
+      d.innerHTML = '<span class="dot"></span><div class="meta"></div><span class="arrow">›</span>';
+      var title = run.title || ("运行 " + i);
+      d.querySelector(".meta").innerHTML =
+        '<span class="title">' + '<span class="badge ' + badgeClass(run.status) + '">' +
+        (STATUS_CN[run.status] || run.status || "未知") + "</span>" + escapeHtml(title) + "</span>" +
+        "<span></span>";
+      var parts = ["运行 " + i, shortTime(run.created_at)];
+      if (state.counts[run.id]) parts.push(state.counts[run.id] + " 条消息");
+      parts.push("ID " + String(run.id).slice(0, 8) + "…");
+      d.querySelector(".meta span:last-child").textContent = parts.join(" · ");
+      box.appendChild(d);
+    });
+    $("runPageInfo").textContent = "第 " + state.runPage + " / " + pages + " 页 · 共 " + state.runs.length + " 个运行";
+    $("runPrev").disabled = state.runPage <= 1;
+    $("runNext").disabled = state.runPage >= pages;
+    $("runPager").hidden = pages <= 1;
+    updateExportButtons();
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function shortTime(v) { return v ? String(v).replace("T", " ").slice(0, 16) : ""; }
+
+  function selectRun(run) {
+    state.selected = run;
+    renderRuns();
+    $("detail").hidden = false;
+    $("exportOut").innerHTML = "";
+    $("messages").innerHTML = '<div class="empty">消息流加载中…</div>';
+    jfetch("/api/messages?run_id=" + encodeURIComponent(run.id) + "&issue_id=" + encodeURIComponent(run.issue_id || ""))
+      .then(function (res) {
+        state.msgs = (res.data && res.data.messages) || [];
+        state.counts[run.id] = state.msgs.length;
+        state.page = 1;
+        renderRuns();
+        renderMessages();
+      });
+  }
+
+  function renderMessages() {
+    var box = $("messages");
+    box.innerHTML = "";
+    var msgs = state.msgs;
+    if (!msgs.length) { box.innerHTML = '<div class="empty">没有消息（运行可能还没开始或已清空）</div>'; updatePager(); return; }
+    var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
+    if (state.page > pages) state.page = pages;
+    var slice = msgs.slice((state.page - 1) * state.pageSize, state.page * state.pageSize);
+    slice.forEach(function (m, idx) {
+      var globalIdx = (state.page - 1) * state.pageSize + idx + 1;
+      var div = document.createElement("div");
+      div.className = "msg " + m.type;
+      var tag = m.type === "tool_use" ? '<span class="tag tu">TOOL</span>'
+        : m.type === "tool_result" ? '<span class="tag tr">RESULT</span>'
+        : '<span class="tag tx">TEXT</span>';
+      div.innerHTML = '<div class="tool-head">' + tag + '<b></b></div>';
+      var headEl = div.querySelector(".tool-head b");
+      if (m.type === "tool_use") {
+        headEl.textContent = m.tool || "tool";
+        var pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(m.input || {}, null, 2);
+        div.appendChild(pre);
+      } else if (m.type === "tool_result") {
+        headEl.textContent = "工具结果";
+        var pre2 = document.createElement("pre");
+        var out = typeof m.output === "string" ? m.output : JSON.stringify(m.output);
+        pre2.textContent = out.slice(0, 4000) + (out.length > 4000 ? " …" : "");
+        div.appendChild(pre2);
+      } else {
+        headEl.textContent = "消息 " + globalIdx;
+        var tx = document.createElement("div");
+        tx.className = "text";
+        tx.textContent = m.content || "";
+        div.appendChild(tx);
+      }
+      box.appendChild(div);
+    });
+    updatePager();
+  }
+
+  function updatePager() {
+    var msgs = state.msgs;
+    var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
+    $("pageInfo").textContent = msgs.length
+      ? ("第 " + state.page + " / " + pages + " 页 · 共 " + msgs.length + " 条")
+      : "";
+    $("prevPage").disabled = state.page <= 1;
+    $("nextPage").disabled = state.page >= pages;
+  }
+
+  function renderIssueOptions(filter) {
+    var sel = $("issueSel");
+    var f = (filter || "").trim().toLowerCase();
+    var list = state.issues.filter(function (issue) {
+      if (!f) return true;
+      return ((issue.identifier || "") + " " + (issue.title || "")).toLowerCase().indexOf(f) !== -1;
+    });
+    sel.innerHTML = "";
+    var ph = document.createElement("option");
+    ph.value = "";
+    ph.textContent = f ? ("选择 issue…（" + list.length + "/" + state.issues.length + " 个匹配）") : "选择 issue…";
+    sel.appendChild(ph);
+    list.forEach(function (issue) {
+      var opt = document.createElement("option");
+      opt.value = issue.id;
+      opt.textContent = (issue.identifier || issue.id) + " · " + (issue.title || "").slice(0, 40);
+      sel.appendChild(opt);
+    });
+    $("issueCount").innerHTML = f
+      ? (list.length ? "匹配 " + list.length + " / " + state.issues.length + " 个 issue" : '<span style="color:var(--red)">没有匹配的 issue</span>')
+      : "";
+    if (list.length === 1) { sel.value = list[0].id; issueSelected(); }
+  }
+
+  function issueSelected() {
+    state.runs = [];
+    state.selected = null;
+    state.runPage = 1;
+    state.issueId = $("issueSel").value;
+    renderRuns();
+    $("detail").hidden = true;
+    var v = state.issueId;
+    if (!v) return;
+    jfetch("/api/runs?issue_id=" + encodeURIComponent(v)).then(function (res) {
+      state.runs = (res.data && res.data.runs) || [];
+      renderRuns();
+      setExportAllLabel(state.runs.length);
+    });
+  }
+
+  function setExportAllLabel(n) {
+    var label = "合并导出全部运行" + (n ? "（" + n + "）" : "");
+    document.querySelectorAll(".export-all").forEach(function (b) { b.textContent = label; });
+  }
+
+  function updateExportButtons() {
+    var oneDisabled = !state.selected;
+    var allDisabled = !state.issueId;
+    document.querySelectorAll(".export-one").forEach(function (b) { b.disabled = oneDisabled; });
+    document.querySelectorAll(".export-all").forEach(function (b) { b.disabled = allDisabled; });
+  }
+
+  function loadIssues() {
+    jfetch("/api/issues").then(function (res) {
+      if (!res.ok || !res.data || !res.data.issues) {
+        $("issueSel").innerHTML = '<option value="">读取失败，点刷新重试</option>';
+        return;
+      }
+      state.issues = res.data.issues;
+      renderIssueOptions($("issueSearch").value);
+    });
+  }
+
+  function currentCwd() {
+    var el = document.querySelector(".cwd-input");
+    return el ? el.value.trim() : "";
+  }
+
+  function exportRun(runOverride) {
+    var run = runOverride || state.selected;
+    var btn = run ? (state.selected ? $("exportOneBottom") : null) : $("exportAllBottom");
+    if (!state.issueId || !currentCwd()) return;
+    var buttons = document.querySelectorAll(run ? ".export-one" : ".export-all");
+    var old = btn ? btn.textContent : "";
+    buttons.forEach(function (b) { b.disabled = true; b.textContent = "导出中…"; });
+    jfetch("/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        run_id: run ? run.id : null,
+        issue_id: state.issueId,
+        cwd: currentCwd(),
+      }),
+    }).then(function (res) {
+      buttons.forEach(function (b) { b.disabled = false; b.textContent = old; });
+      updateExportButtons();
+      var out = $("exportOut");
+      if (res.ok && res.data && res.data.ok) {
+        saveCurrentCwd();
+        out.className = "export-out ok";
+        var mat = (res.data.materialized || []).length ? " · 已补齐 " + (res.data.materialized || []).length + " 个文档到本地项目" : "";
+        var head = run ? ("已导出该运行 " + res.data.lines + " 条消息" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : "")) :
+          ("已合并导出 " + res.data.run_count + " 个运行 · " + res.data.lines + " 条消息" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : ""));
+        head += mat;
+        out.innerHTML = "<b>" + head + "</b>到 Claude Code 会话文件" +
+          '<code></code>在 IDEA 打开上述项目目录，CC GUI 历史列表里即可看到并续聊';
+        out.querySelector("code").textContent = res.data.session_file;
+      } else {
+        out.className = "export-out err";
+        out.innerHTML = "导出失败：" + JSON.stringify((res.data && res.data.error) || "未知错误");
+      }
+      $("detail").hidden = false;
+    });
+  }
+
+  document.querySelectorAll(".cwd-input").forEach(function (el) {
+    el.addEventListener("input", function () {
+      document.querySelectorAll(".cwd-input").forEach(function (other) {
+        if (other !== el) other.value = el.value;
+      });
+    });
+  });
+
+  $("issueSel").onchange = issueSelected;
+  $("issueSearch").oninput = function () { renderIssueOptions(this.value); };
+  $("refreshBtn").onclick = loadIssues;
+  document.querySelectorAll(".export-one").forEach(function (b) {
+    b.onclick = function () { exportRun(state.selected); };
+  });
+  document.querySelectorAll(".export-all").forEach(function (b) {
+    b.onclick = function () { exportRun(null); };
+  });
+  $("prevPage").onclick = function () { if (state.page > 1) { state.page--; renderMessages(); } };
+  $("nextPage").onclick = function () {
+    var pages = Math.max(1, Math.ceil(state.msgs.length / state.pageSize));
+    if (state.page < pages) { state.page++; renderMessages(); }
+  };
+  $("pageSize").onchange = function () { state.pageSize = parseInt(this.value, 10); state.page = 1; renderMessages(); };
+  $("runPrev").onclick = function () { if (state.runPage > 1) { state.runPage--; renderRuns(); } };
+  $("runNext").onclick = function () {
+    var pages = Math.max(1, Math.ceil(state.runs.length / state.runPageSize));
+    if (state.runPage < pages) { state.runPage++; renderRuns(); }
+  };
+  $("runPageSize").onchange = function () { state.runPageSize = parseInt(this.value, 10); state.runPage = 1; renderRuns(); };
+
+  jfetch("/api/config").then(function (res) {
+    if (res.ok && res.data && res.data.cwd) {
+      document.querySelectorAll(".cwd-input").forEach(function (el) { el.value = res.data.cwd; });
+    }
+  });
+  function savedCwds() {
+    try { return JSON.parse(localStorage.getItem("bridge.cwds") || "[]"); }
+    catch (e) { return []; }
+  }
+
+  function storeSavedCwds(list) {
+    try { localStorage.setItem("bridge.cwds", JSON.stringify(list)); } catch (e) {}
+  }
+
+  function renderSavedPaths() {
+    var box = $("savedPaths");
+    var list = savedCwds();
+    box.innerHTML = "";
+    if (!list.length) { box.innerHTML = '<div class="side-empty">还没有保存的路径</div>'; return; }
+    list.forEach(function (p, i) {
+      var row = document.createElement("div");
+      row.className = "saved-row";
+      row.title = "点击填入导出框";
+      row.innerHTML = '<span class="p"></span><button class="copy-btn">复制</button><button class="del-btn">✕</button>';
+      row.querySelector(".p").textContent = p;
+      row.addEventListener("click", function (ev) {
+        if (ev.target.tagName === "BUTTON") return;
+        document.querySelectorAll(".cwd-input").forEach(function (el) { el.value = p; });
+      });
+      row.querySelector(".copy-btn").onclick = function (ev) {
+        ev.stopPropagation();
+        navigator.clipboard.writeText(p).then(function () {
+          var b = ev.target; var t = b.textContent; b.textContent = "已复制";
+          setTimeout(function () { b.textContent = t; }, 1200);
+        });
+      };
+      row.querySelector(".del-btn").onclick = function (ev) {
+        ev.stopPropagation();
+        var next = savedCwds().filter(function (x, j) { return j !== i; });
+        storeSavedCwds(next);
+        renderSavedPaths();
+      };
+      box.appendChild(row);
+    });
+  }
+
+  function saveCurrentCwd() {
+    var p = currentCwd();
+    if (!p) return;
+    var list = savedCwds();
+    if (list.indexOf(p) === -1) { list.push(p); storeSavedCwds(list); renderSavedPaths(); }
+  }
+
+  $("savePathBtn").onclick = function () {
+    var v = $("savePathInput").value.trim();
+    if (!v) return;
+    var list = savedCwds();
+    if (list.indexOf(v) === -1) { list.push(v); storeSavedCwds(list); }
+    $("savePathInput").value = "";
+    renderSavedPaths();
+  };
+  $("savePathInput").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") $("savePathBtn").onclick();
+  });
+
+  renderSavedPaths();
+  loadIssues();
+</script>
+</body>
+</html>

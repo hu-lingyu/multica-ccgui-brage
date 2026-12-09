@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""Claude 会话桥 — 本地 companion 服务。
+
+Multica 插件 surface（浏览器 iframe）无法直接写本机文件，这个服务补上那一半：
+在 127.0.0.1 上跑一个 HTTPS 服务，surface 通过它读取运行/消息并导出 Claude Code
+会话 JSONL 到 ~/.claude/projects/<编码路径>/。
+
+用法:
+  python companion.py init        # 生成本地证书并装入受信根存储（一次）
+  python companion.py serve       # 启动服务（默认 127.0.0.1:8787，--port 可改）
+
+插件 surface 访问 https://127.0.0.1:8787（manifest 的 net:127.0.0.1 scope 由此而来）。
+仅 stdlib + openssl（init）。multica CLI 需在 PATH 或 Desktop 安装目录下。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+CLAUDE_VERSION = "2.1.309"
+NAMESPACE = uuid.UUID("a3c2e7b1-4d5b-4f6a-9c8d-2e1f0a9b8c7d")
+HERE = Path(__file__).resolve().parent
+CERT_DIR = HERE / "cert"
+
+DEFAULT_CLI_CANDIDATES = [
+    str(Path.home() / "AppData/Local/Programs/@multicadesktop/resources/app.asar.unpacked/resources/bin/multica.exe"),
+    "multica",
+]
+
+
+CLI_TIMEOUT = 180  # seconds; a busy daemon must not wedge the server thread
+
+
+def run_cli(cli: str, args: list[str]) -> str:
+    cmd = [cli, *args, "--output", "json"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=CLI_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"multica {' '.join(args[:2])} timed out after {CLI_TIMEOUT}s (daemon busy?)")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError(f"multica {' '.join(args[:2])} failed: {detail[-1] if detail else 'unknown error'}")
+    return proc.stdout
+
+
+def shutil_which(name: str) -> str | None:
+    for p in os.environ.get("PATH", "").split(os.pathsep):
+        cand = Path(p) / name
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def detect_cli() -> str:
+    for cand in DEFAULT_CLI_CANDIDATES:
+        if os.path.isfile(cand):
+            return cand
+    found = shutil_which("multica")
+    if found:
+        return found
+    raise RuntimeError(
+        "multica CLI not found. Install Multica Desktop, or put multica.exe on PATH."
+    )
+
+
+def detect_profile(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    env = os.environ.get("MULTICA_PROFILE")
+    if env:
+        return env
+    root = Path.home() / ".multica" / "profiles"
+    if not root.is_dir():
+        raise RuntimeError(f"no multica profiles under {root}")
+    profiles = sorted(d.name for d in root.iterdir() if d.is_dir())
+    if not profiles:
+        raise RuntimeError("no multica profiles found")
+    if len(profiles) == 1:
+        return profiles[0]
+    desktop = [p for p in profiles if p.startswith("desktop-")]
+    if len(desktop) == 1:
+        return desktop[0]
+    desktop_json = Path.home() / ".multica" / "desktop.json"
+    preferred = None
+    if desktop_json.is_file():
+        try:
+            api_url = json.loads(desktop_json.read_text(encoding="utf-8")).get("apiUrl", "")
+            if api_url:
+                host = api_url.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+                preferred = next((p for p in desktop if host in p), None)
+        except Exception:
+            pass
+    for p in (preferred,) + tuple(desktop):
+        pid_file = Path.home() / ".multica" / "profiles" / p / "daemon.pid"
+        if pid_file.is_file():
+            try:
+                pid = int(pid_file.read_text().strip())
+                if pid > 0:
+                    import ctypes
+
+                    kernel32 = ctypes.windll.kernel32
+                    handle = kernel32.OpenProcess(0x1000, False, pid)
+                    if handle:
+                        kernel32.CloseHandle(handle)
+                        return p
+            except Exception:
+                pass
+    # No live daemon pid (e.g. right after a reboot): fall back to the
+    # profile the desktop app itself talks to, then any desktop profile.
+    if preferred:
+        return preferred
+    if desktop:
+        return desktop[0]
+    raise RuntimeError(
+        "multiple profiles found; set MULTICA_PROFILE (available: " + ", ".join(profiles) + ")"
+    )
+
+
+def detect_workspace(cli: str, profile: str) -> str:
+    try:
+        out = run_cli(cli, ["workspace", "list", "--profile", profile])
+        data = json.loads(out)
+        if isinstance(data, list) and len(data) == 1:
+            return data[0]["id"]
+    except Exception:
+        pass
+    raise RuntimeError(
+        "cannot resolve a single workspace; set MULTICA_WORKSPACE_ID "
+        "(run `multica workspace list --profile <name> --output json` to see yours)"
+    )
+
+
+def project_dir_name(cwd: str) -> str:
+    """Mirror Claude Code's own project-dir encoding: each non-alphanumeric char -> '-'."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
+def session_id_for(task_id: str) -> str:
+    return str(uuid.uuid5(NAMESPACE, "multica-bridge:" + task_id))
+
+
+def issue_context_prompt(issue: dict) -> str:
+    title = issue.get("title") or "(untitled issue)"
+    desc = (issue.get("description") or "").strip()
+    parts = [f"[Multica issue {issue.get('identifier') or issue.get('id')}] {title}"]
+    if desc:
+        parts.append(desc)
+    parts.append(
+        "\n\n---\nThe following is the exported transcript of the Multica agent run on this "
+        "issue. Continue the work in this IDE session with full context."
+    )
+    return "\n".join(parts)
+
+
+def rewrite_agent_paths(value, replacements: list[tuple[str, str]]):
+    """Agent machines run in their own workdirs; tool inputs referencing those
+    absolute paths break locally ("Cannot open the file..."). Remap them onto
+    the local project dir so CC GUI chips resolve inside the project tree.
+    Plain str.replace (longest first): no regex, so no catastrophic
+    backtracking on long tool inputs."""
+    if isinstance(value, str):
+        s = value
+        for old, new in sorted(replacements, key=lambda kv: -len(kv[0])):
+            if old:
+                s = s.replace(old, new)
+        return s
+    if isinstance(value, dict):
+        return {k: rewrite_agent_paths(v, replacements) for k, v in value.items()}
+    if isinstance(value, list):
+        return [rewrite_agent_paths(v, replacements) for v in value]
+    return value
+
+
+def stamp(rec: dict, ts: str) -> dict:
+    rec["uuid"] = str(uuid.uuid4())
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        rec["timestamp"] = dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    except ValueError:
+        rec["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return rec
+
+
+def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str,
+                path_map: list[tuple[str, str]] | None = None) -> list[dict]:
+    """Transform Multica TaskMessagePayload records into Claude Code JSONL lines."""
+    lines: list[dict] = []
+    parent: str | None = None
+
+    def emit(rec: dict) -> None:
+        nonlocal parent
+        rec["parentUuid"] = parent
+        rec["sessionId"] = session
+        rec["cwd"] = cwd
+        rec["version"] = CLAUDE_VERSION
+        rec["gitBranch"] = "HEAD"
+        rec["isSidechain"] = False
+        lines.append(rec)
+        parent = rec["uuid"]
+
+    if issue is not None:
+        emit(
+            stamp(
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": issue_context_prompt(issue)}],
+                    },
+                },
+                "",
+            )
+        )
+
+    pending_text: list[str] = []
+
+    def flush_text() -> None:
+        nonlocal pending_text
+        if not pending_text:
+            return
+        emit(
+            stamp(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "\n\n".join(pending_text).strip()}],
+                    },
+                },
+                "",
+            )
+        )
+        pending_text = []
+
+    for m in messages:
+        ts = m.get("created_at") or ""
+        mtype = m.get("type")
+        if mtype == "tool_use":
+            flush_text()
+            inp = m.get("input") or {}
+            if not isinstance(inp, dict):
+                inp = {"value": inp}
+            if path_map:
+                inp = rewrite_agent_paths(inp, path_map)
+            call_id = m.get("call_id") or str(uuid.uuid4())
+            emit(
+                stamp(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {
+                                    "type": "tool_use",
+                                    "id": call_id,
+                                    "name": m.get("tool") or "unknown",
+                                    "input": inp,
+                                }
+                            ],
+                        },
+                    },
+                    ts,
+                )
+            )
+        elif mtype == "tool_result":
+            flush_text()
+            out = m.get("output")
+            if not isinstance(out, str):
+                out = json.dumps(out, ensure_ascii=False) if out is not None else ""
+            if m.get("output_truncated") is True:
+                out += "\n[output truncated by Multica]"
+            emit(
+                stamp(
+                    {
+                        "type": "user",
+                        "message": {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": m.get("call_id") or "",
+                                    "content": out,
+                                }
+                            ],
+                        },
+                    },
+                    ts,
+                )
+            )
+        elif mtype == "text":
+            pending_text.append(m.get("content") or "")
+        elif mtype == "error":
+            flush_text()
+            emit(
+                stamp(
+                    {
+                        "type": "user",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "text", "text": f"[run error] {m.get('content') or ''}"}],
+                        },
+                    },
+                    ts,
+                )
+            )
+        else:
+            flush_text()
+            emit(
+                stamp(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": f"[{mtype}] {m.get('content') or ''}"}],
+                        },
+                    },
+                    ts,
+                )
+            )
+
+    flush_text()
+    return lines
+
+
+def fetch_comments(cli: str, profile: str, workspace: str, issue_id: str) -> list[dict]:
+    out = run_cli(cli, ["issue", "comment", "list", issue_id, "--profile", profile,
+                        "--workspace-id", workspace, "--output", "json"])
+    data = json.loads(out)
+    return data if isinstance(data, list) else data.get("comments", data.get("items", []))
+
+
+def comment_lines(cli: str, profile: str, workspace: str, issue_id: str, session: str,
+                  cwd: str, parent: list[str | None]) -> list[str]:
+    """Issue comments become session messages: agent comments render as the
+    agent's voice, human comments as user messages. `parent` carries the
+    running parentUuid so the comment block chains onto the transcript."""
+    lines: list[str] = []
+    for c in sorted(fetch_comments(cli, profile, workspace, issue_id), key=lambda c: c.get("created_at") or ""):
+        content = " ".join(c["content"]) if isinstance(c.get("content"), list) else str(c.get("content") or "")
+        if not content.strip():
+            continue
+        who = c.get("author_type") or "unknown"
+        ts = c.get("created_at")
+        body = f"[Multica 评论 · {who} · {ts or ''}]\n\n{content}"
+        rec = stamp(
+            {"type": "assistant" if who == "agent" else "user",
+             "message": {"role": "assistant" if who == "agent" else "user",
+                         "content": [{"type": "text", "text": body}]}},
+            ts,
+        )
+        rec["parentUuid"] = parent[0]
+        rec["sessionId"] = session
+        rec["cwd"] = cwd
+        rec["version"] = CLAUDE_VERSION
+        rec["gitBranch"] = "HEAD"
+        rec["isSidechain"] = False
+        lines.append(rec)
+        parent[0] = rec["uuid"]
+    return lines
+
+
+AGENT_WORKDIR_RE = re.compile(r"(?:\w:)?\\Users\\[^\\]+\\multica_workspaces[^\"'\s\\]+")
+
+
+def _iter_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _iter_strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _iter_strings(v)
+
+
+def collect_agent_paths(messages: list[dict], cwd: str) -> list[tuple[str, str]]:
+    """Tool inputs sometimes cite another machine's workdir (a file the agent
+    read while analyzing a sibling issue). Map every agent-machine path found
+    in tool inputs to the local project so file chips resolve."""
+    found: dict[str, str] = {}
+    for m in messages:
+        if m.get("type") != "tool_use":
+            continue
+        for s in _iter_strings(m.get("input") or {}):
+            for match in AGENT_WORKDIR_RE.finditer(s):
+                found[match.group(0)] = cwd
+    return list(found.items())
+
+
+WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^<>\"'|?*\\\s]+(?:\\[A-Za-z0-9_.\-\\ ]+)*")
+
+
+def collect_missing_files(messages: list[dict], path_map: list[tuple[str, str]]) -> list[str]:
+    """Local paths that tool_use inputs reference under an agent-machine
+    workdir but that do not exist locally. Attachments can fill these."""
+    missing: list[str] = []
+    seen: set[str] = set()
+    for m in messages:
+        if m.get("type") != "tool_use":
+            continue
+        for s in _iter_strings(m.get("input") or {}):
+            for cand in WIN_PATH_RE.findall(s):
+                for old, new in path_map:
+                    if cand.startswith(old):
+                        local = new + cand[len(old):]
+                        if local not in seen and not Path(local).exists():
+                            seen.add(local)
+                            missing.append(local)
+                        break
+    return missing
+
+
+def materialize_attachments(cli: str, profile: str, workspace: str, issue_id: str,
+                            missing: list[str]) -> list[str]:
+    """Download issue attachments so file chips exported from a run resolve
+    on this machine. Agent reports live as attachments, not in the workdir."""
+    atts: list[dict] = []
+    for c in fetch_comments(cli, profile, workspace, issue_id):
+        atts.extend(c.get("attachments") or [])
+    if not atts or not missing:
+        return []
+    made: list[str] = []
+    for local in missing:
+        stem = Path(local).stem
+        pick = next(
+            (a for a in atts if stem and stem in (Path(a["filename"]).stem if a.get("filename") else "")),
+            None,
+        )
+        if pick is None and len(atts) == 1:
+            pick = atts[0]
+        if pick is None:
+            continue
+        parent = Path(local).parent
+        parent.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [cli, "attachment", "download", pick["id"], "-o", str(parent),
+             "--profile", profile, "--workspace-id", workspace],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=CLI_TIMEOUT,
+        )
+        src = parent / (pick.get("filename") or pick["id"])
+        if not src.is_file():
+            continue
+        if src.name != Path(local).name:
+            shutil.move(str(src), local)
+        made.append(local)
+    return made
+
+
+def fetch_issue(cli: str, profile: str, workspace: str, hint: str | None) -> dict | None:
+    if not hint:
+        return None
+    out = run_cli(cli, ["issue", "get", "--profile", profile, "--workspace-id", workspace, hint])
+    return json.loads(out)
+
+
+def fetch_issues(cli: str, profile: str, workspace: str) -> list[dict]:
+    issues: list[dict] = []
+    offset = 0
+    while True:
+        out = run_cli(
+            cli,
+            ["issue", "list", "--profile", profile, "--workspace-id", workspace, "--limit", "100", "--offset", str(offset)],
+        )
+        data = json.loads(out)
+        if isinstance(data, dict):
+            page = data.get("issues") or []
+            has_more = bool(data.get("has_more"))
+        else:
+            page, has_more = (data or []), False
+        if not isinstance(page, list):
+            raise RuntimeError("unexpected issue list payload")
+        issues.extend(page)
+        if not has_more or not page:
+            break
+        offset += len(page)
+    return issues
+
+
+def load_state() -> dict:
+    state_file = HERE / "companion.json"
+    if state_file.is_file():
+        try:
+            return json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def save_state(state: dict) -> None:
+    (HERE / "companion.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def fetch_run_messages(cli: str, profile: str, workspace: str, run_id: str, issue_id: str | None) -> list[dict]:
+    cmd_args = ["issue", "run-messages", "--profile", profile, "--workspace-id", workspace]
+    if issue_id:
+        cmd_args += ["--issue", issue_id]
+    cmd_args.append(run_id)
+    messages = json.loads(run_cli(cli, cmd_args))
+    if not isinstance(messages, list):
+        raise RuntimeError("unexpected run-messages payload")
+    return messages
+
+
+def fetch_runs(cli: str, profile: str, workspace: str, issue_id: str) -> list[dict]:
+    out = run_cli(cli, ["issue", "runs", "--profile", profile, "--workspace-id", workspace, issue_id])
+    data = json.loads(out)
+    if isinstance(data, dict):
+        data = data.get("runs") or data.get("items") or []
+    if not isinstance(data, list):
+        raise RuntimeError("unexpected issue runs payload")
+    return data
+
+
+def run_title(run: dict, cache: dict) -> str:
+    """Label for a run in the list: prefer the trigger summary (agent + action,
+    as Multica's history view shows), fall back to message text."""
+    run_id = run.get("id") or ""
+    title = ""
+    ts = str(run.get("trigger_summary") or "").strip()
+    if ts:
+        # "[@A8_标准产品同步](mention://agent/...)" -> "@A8_标准产品同步"
+        ts = re.sub(r"\[@([^\]]+)\]\([^)]*\)", r"@\1", ts)
+        title = ts.splitlines()[0].strip()[:60]
+    if not title and run_id in cache:
+        title = cache[run_id]
+    if not title:
+        try:
+            msgs = fetch_run_messages(
+                detect_cli(), detect_profile(None), detect_workspace(detect_cli(), detect_profile(None)),
+                run_id, run.get("issue_id"),
+            )
+            texts = [str(m.get("content") or "").strip() for m in msgs if m.get("type") == "text" and (m.get("content") or "").strip()]
+            if texts:
+                title = texts[-1].splitlines()[0].strip()[:60]
+            elif msgs and msgs[0].get("type") == "tool_use":
+                title = f"调用工具 {msgs[0].get('tool') or 'tool'}"
+            if not title:
+                title = "（无文本内容）"
+        except Exception:
+            title = ""
+    cache[run_id] = title
+    return title
+
+
+# ---- HTTPS server ----
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ClaudeBridgeCompanion/1.0"
+
+    def log_message(self, fmt, *args):  # quieter logs
+        sys.stderr.write("[companion] %s\n" % (fmt % args))
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _json(self, status: int, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        params = parse_qs(parsed.query)
+        try:
+            if parsed.path == "/health":
+                self._json(200, {"ok": True})
+                return
+            if parsed.path == "/":
+                html = (HERE / "dashboard.html").read_text(encoding="utf-8")
+                body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if parsed.path == "/api/config":
+                self._json(200, {"cwd": load_state().get("cwd", "")})
+                return
+            if parsed.path == "/api/issues":
+                issue_id = (params.get("issue_id") or [""])[0]
+                if issue_id:
+                    issue = fetch_issue(detect_cli(), detect_profile(None), detect_workspace(detect_cli(), detect_profile(None)), issue_id)
+                    self._json(200, {"issue": issue})
+                    return
+                cli = detect_cli()
+                profile = detect_profile(None)
+                workspace = detect_workspace(cli, profile)
+                issues = fetch_issues(cli, profile, workspace)
+                self._json(200, {"issues": issues})
+                return
+            if parsed.path == "/api/runs":
+                issue_id = (params.get("issue_id") or [""])[0]
+                if not issue_id:
+                    self._json(400, {"error": "issue_id required"})
+                    return
+                cli = detect_cli()
+                profile = detect_profile(None)
+                workspace = detect_workspace(cli, profile)
+                runs = fetch_runs(cli, profile, workspace, issue_id)
+                titles = load_state().get("titles") or {}
+                for run in runs:
+                    run["title"] = run_title(run, titles)
+                state = load_state()
+                state["titles"] = titles
+                save_state(state)
+                self._json(200, {"runs": runs})
+                return
+            if parsed.path == "/api/messages":
+                run_id = (params.get("run_id") or [""])[0]
+                issue_id = (params.get("issue_id") or [None])[0]
+                if not run_id:
+                    self._json(400, {"error": "run_id required"})
+                    return
+                cli = detect_cli()
+                profile = detect_profile(None)
+                workspace = detect_workspace(cli, profile)
+                messages = fetch_run_messages(cli, profile, workspace, run_id, issue_id)
+                self._json(200, {"messages": messages})
+                return
+            self._json(404, {"error": "not found"})
+        except Exception as e:
+            self._json(502, {"error": str(e)})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if parsed.path == "/api/export":
+                self._handle_export(body)
+                return
+            self._json(404, {"error": "not found"})
+        except Exception as e:
+            self._json(502, {"error": str(e)})
+
+    def _handle_export(self, body: dict):
+        run_id = body.get("run_id")
+        issue_id = body.get("issue_id")
+        cwd = (body.get("cwd") or "").strip() or load_state().get("cwd", "")
+        if not cwd or not Path(cwd).is_dir():
+            self._json(400, {"error": f"cwd must be an existing directory: {cwd}"})
+            return
+        if not issue_id:
+            self._json(400, {"error": "issue_id required"})
+            return
+        cli = detect_cli()
+        profile = detect_profile(None)
+        workspace = detect_workspace(cli, profile)
+        issue = fetch_issue(cli, profile, workspace, issue_id)
+        cwd = os.path.abspath(cwd)
+
+        if run_id:
+            messages = fetch_run_messages(cli, profile, workspace, run_id, issue_id)
+            task_id = messages[0].get("task_id", run_id) if messages else run_id
+            session = session_id_for(task_id)
+            run_count = 1
+            path_map = [(run.get("work_dir") or "", cwd)]
+        else:
+            # Merged mode: one session carrying every run of this issue,
+            # chronological across runs (earliest run first).
+            runs = sorted(
+                fetch_runs(cli, profile, workspace, issue_id),
+                key=lambda r: r.get("created_at") or "",
+            )
+            messages = []
+            for run in runs:
+                messages.extend(fetch_run_messages(cli, profile, workspace, run["id"], issue_id))
+            task_id = issue_id
+            session = session_id_for(task_id)
+            run_count = len(runs)
+            path_map = [(r.get("work_dir") or "", cwd) for r in runs]
+        path_map.extend(collect_agent_paths(messages, cwd))
+        path_map = [(old, new) for old, new in path_map if old]
+        # Tool inputs sometimes quote paths JSON-escaped (doubled or quadrupled
+        # backslashes); match every spelling so chips resolve locally.
+        # Iterate a snapshot: appending while looping would never end.
+        for o, n in list(path_map):
+            for times in (2, 4):
+                path_map.append((o.replace("\\", "\\" * times), n.replace("\\", "\\" * times)))
+        lines = build_lines(messages, issue, task_id, cwd, session, path_map)
+        # Chips may reference agent-machine files that never made it to this
+        # disk — download the issue's attachments to fill those gaps.
+        made = materialize_attachments(cli, profile, workspace, issue_id,
+                                      collect_missing_files(messages, path_map))
+        # Agent conclusions are usually posted as issue comments rather than
+        # kept in the run transcript — append them so the session carries
+        # the record the user reads in Multica.
+        parent_holder: list[str | None] = [lines[-1]["uuid"] if lines else None]
+        comments = comment_lines(cli, profile, workspace, issue_id, session, cwd, parent_holder)
+        lines.extend(comments)
+        out_path = (
+            Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
+        )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+            for rec in lines:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        state = load_state()
+        state["cwd"] = cwd
+        save_state(state)
+        self._json(200, {
+            "ok": True,
+            "run_id": run_id,
+            "run_count": run_count,
+            "comment_count": len(comments),
+            "materialized": made,
+            "session_id": session,
+            "lines": len(lines),
+            "session_file": str(out_path),
+            "cwd": cwd,
+        })
+
+
+def init_cert() -> int:
+    import ssl
+
+    CERT_DIR.mkdir(parents=True, exist_ok=True)
+    cert = CERT_DIR / "companion.pem"
+    key = CERT_DIR / "companion.key"
+    if cert.is_file() and key.is_file():
+        print(f"certificate already exists: {cert}")
+    else:
+        openssl = os.environ.get("OPENSSL") or "openssl"
+        # Some minimal openssl installs ship without openssl.cnf; give it one.
+        cnf = CERT_DIR / "openssl.minimal.cnf"
+        cnf.write_text("[req]\ndistinguished_name=req_dn\n[req_dn]\n", encoding="utf-8")
+        subprocess.run(
+            [
+                openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", str(key), "-out", str(cert), "-days", "3650",
+                "-subj", "/CN=127.0.0.1",
+                "-config", str(cnf),
+                "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+            ],
+            check=True,
+        )
+        print(f"generated: {cert}")
+    try:
+        # -user installs into the current user's Root store: no admin needed, and
+        # user-process TLS validation honors it.
+        subprocess.run(["certutil", "-addstore", "-user", "Root", str(cert)], check=True, capture_output=True)
+        print("installed into the current user's trusted Root store")
+    except Exception as e:
+        print(f"warning: certutil install failed ({e}); run once as admin or trust manually")
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+        print("certificate loads OK")
+    except Exception as e:
+        print(f"warning: certificate load failed: {e}")
+        return 1
+    return 0
+
+
+def serve(host: str, port: int, use_tls: bool) -> int:
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    if use_tls:
+        import ssl
+
+        cert = CERT_DIR / "companion.pem"
+        key = CERT_DIR / "companion.key"
+        if not (cert.is_file() and key.is_file()):
+            print("certificate missing; run `python companion.py init` first")
+            return 1
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        print(f"companion serving https://{host}:{port} (Ctrl+C to stop)")
+    else:
+        print(f"companion serving http://{host}:{port} (本地面板 + API, Ctrl+C to stop)")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("stopped")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["init", "serve"], help="init = generate/install cert, serve = run the local panel + API")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--https", action="store_true", help="wrap the listener in TLS (needed for the plugin mode's CSP)")
+    args = ap.parse_args()
+    if args.command == "init":
+        return init_cert()
+    return serve(args.host, args.port, args.https)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
