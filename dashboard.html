@@ -163,7 +163,7 @@
   .main { flex: 1; min-width: 0; }
   .side { width: 600px; flex: none; }
   @media (max-width: 980px) { .layout { flex-direction: column; } .side { width: 100%; } }
-  .side h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+  .side h2 { font-size: 13px; margin: 0 0 10px; color: var(--fg); font-weight: 600; }
   .saved-row {
     display: flex; align-items: center; gap: 6px;
     padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
@@ -194,7 +194,8 @@
   .el-pager { display: flex; align-items: center; justify-content: center; gap: 6px;
     margin: 14px 0 10px; flex-wrap: wrap; }
   .el-pager-btn { min-width: 30px; height: 30px; padding: 0 8px; border: 1px solid var(--line);
-    background: var(--card); border-radius: 6px; color: var(--fg); font-size: 14px; cursor: pointer; }
+    background: var(--card); border-radius: 6px; color: var(--fg); font-size: 16px;
+    font-weight: 700; cursor: pointer; }
   .el-pager-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
   .el-pager-btn:disabled { color: var(--muted); opacity: .45; cursor: default; }
   .el-pager-numbers { display: flex; align-items: center; list-style: none; margin: 0;
@@ -257,11 +258,11 @@
 
   <div class="card">
     <div class="runs" id="runs"><div class="empty">先选一个 issue</div></div>
-    <div class="pager" id="runPager" hidden>
-      <button id="runPrev" title="上一页">←</button>
-      <span class="info" id="runPageInfo"></span>
-      <button id="runNext" title="下一页">→</button>
-      <select id="runPageSize">
+    <div class="el-pager" id="runPager" hidden>
+      <button class="el-pager-btn" id="runPrev" title="上一页" aria-label="上一页">‹</button>
+      <ul class="el-pager-numbers" id="runNumbers"></ul>
+      <button class="el-pager-btn" id="runNext" title="下一页" aria-label="下一页">›</button>
+      <select id="runPageSize" class="el-pager-size">
         <option value="3" selected>3 个/页</option>
         <option value="5">5 个/页</option>
         <option value="10">10 个/页</option>
@@ -283,11 +284,11 @@
   <div id="detail" hidden>
     <div id="exportOut"></div>
     <div class="divider">消息流</div>
-    <div class="pager">
-      <button id="prevPage" title="上一页">←</button>
-      <span class="info" id="pageInfo"></span>
-      <button id="nextPage" title="下一页">→</button>
-      <select id="pageSize">
+    <div class="el-pager">
+      <button class="el-pager-btn" id="prevPage" title="上一页" aria-label="上一页">‹</button>
+      <ul class="el-pager-numbers" id="msgNumbers"></ul>
+      <button class="el-pager-btn" id="nextPage" title="下一页" aria-label="下一页">›</button>
+      <select id="pageSize" class="el-pager-size">
         <option value="3" selected>3 条/页</option>
         <option value="5">5 条/页</option>
         <option value="10">10 条/页</option>
@@ -360,6 +361,34 @@
     return "warn";
   }
 
+  function fillPagerNumbers(ulId, page, pages, pick) {
+    var ul = $(ulId);
+    if (!ul) return;
+    var nums = [];
+    if (pages <= 7) {
+      for (var i = 1; i <= pages; i++) nums.push(i);
+    } else {
+      nums.push(1);
+      if (page > 4) nums.push("…");
+      var s = Math.max(2, page - 1);
+      var e = Math.min(pages - 1, page + 1);
+      for (var j = s; j <= e; j++) nums.push(j);
+      if (page < pages - 3) nums.push("…");
+      nums.push(pages);
+    }
+    ul.innerHTML = "";
+    nums.forEach(function (n) {
+      var li = document.createElement("li");
+      if (n === page) li.className = "is-active";
+      else if (n === "…") li.className = "ellipsis";
+      else li.onclick = (function (p) {
+        return function () { pick(p); };
+      })(n);
+      li.textContent = n;
+      ul.appendChild(li);
+    });
+  }
+
   function renderRuns() {
     var box = $("runs");
     box.innerHTML = "";
@@ -388,7 +417,8 @@
       d.querySelector(".meta span:last-child").textContent = parts.join(" · ");
       box.appendChild(d);
     });
-    $("runPageInfo").textContent = state.runPage + " / " + pages;
+    fillPagerNumbers("runNumbers", state.runPage, pages,
+      function (p) { state.runPage = p; renderRuns(); });
     $("runPrev").disabled = state.runPage <= 1;
     $("runNext").disabled = state.runPage >= pages;
     $("runPager").hidden = pages <= 1;
@@ -462,9 +492,8 @@
   function updatePager() {
     var msgs = state.msgs;
     var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
-    $("pageInfo").textContent = msgs.length
-      ? (state.page + " / " + pages)
-      : "";
+    fillPagerNumbers("msgNumbers", state.page, pages,
+      function (p) { state.page = p; renderMessages(); });
     $("prevPage").disabled = state.page <= 1;
     $("nextPage").disabled = state.page >= pages;
   }
@@ -682,30 +711,8 @@
       box.appendChild(row);
     });
     $("pathPager").hidden = list.length === 0;
-    var nums = [];
-    if (pages <= 7) {
-      for (var i = 1; i <= pages; i++) nums.push(i);
-    } else {
-      nums.push(1);
-      if (state.savedPage > 4) nums.push("…");
-      var s = Math.max(2, state.savedPage - 1);
-      var e = Math.min(pages - 1, state.savedPage + 1);
-      for (var j = s; j <= e; j++) nums.push(j);
-      if (state.savedPage < pages - 3) nums.push("…");
-      nums.push(pages);
-    }
-    var ul = $("pathNumbers");
-    ul.innerHTML = "";
-    nums.forEach(function (n) {
-      var li = document.createElement("li");
-      if (n === state.savedPage) li.className = "is-active";
-      else if (n === "…") li.className = "ellipsis";
-      else li.onclick = (function (page) {
-        return function () { state.savedPage = page; renderSavedPaths(); };
-      })(n);
-      li.textContent = n;
-      ul.appendChild(li);
-    });
+    fillPagerNumbers("pathNumbers", state.savedPage, pages,
+      function (p) { state.savedPage = p; renderSavedPaths(); });
     $("pathPrev").disabled = state.savedPage <= 1;
     $("pathNext").disabled = state.savedPage >= pages;
   }
