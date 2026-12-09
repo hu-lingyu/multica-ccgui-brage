@@ -165,10 +165,11 @@
   @media (max-width: 980px) { .layout { flex-direction: column; } .side { width: 100%; } }
   .side h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
   .saved-row {
-    display: flex; align-items: center; gap: 6px;
+    display: flex; flex-direction: column; gap: 6px;
     padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
     margin-bottom: 6px; background: var(--bg); cursor: pointer; transition: all .15s;
   }
+  .saved-top { display: flex; align-items: center; gap: 6px; }
   .saved-row:hover { border-color: var(--accent); background: var(--accent-soft); }
   .saved-row .p {
     flex: 1; min-width: 0;
@@ -177,6 +178,13 @@
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
     overflow: hidden;
   }
+  .note-input {
+    width: 100%; font-size: 11.5px; color: var(--fg);
+    background: var(--card); border: 1px dashed var(--line);
+    border-radius: 7px; padding: 5px 9px; outline: none;
+  }
+  .note-input:focus { border-color: var(--accent); border-style: solid; }
+  .note-input::placeholder { color: var(--muted); opacity: .7; }
   .saved-row button {
     flex: none; padding: 3px 8px; font-size: 11px; border-radius: 6px;
   }
@@ -275,7 +283,7 @@
       <button id="savePathBtn">保存</button>
     </div>
     <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
-    <div class="hint">点击路径填入导出框；「复制」方便粘贴到别处。</div>
+    <div class="hint">点击路径填入导出框；「复制」方便粘贴到别处；每行可加备注。</div>
   </div>
   </div>
   </div>
@@ -567,7 +575,12 @@
     }
   });
   function savedCwds() {
-    try { return JSON.parse(localStorage.getItem("bridge.cwds") || "[]"); }
+    try {
+      var raw = JSON.parse(localStorage.getItem("bridge.cwds") || "[]");
+      return (raw || []).map(function (x) {
+        return typeof x === "string" ? { path: x, note: "" } : x;
+      });
+    }
     catch (e) { return []; }
   }
 
@@ -580,14 +593,19 @@
     var list = savedCwds();
     box.innerHTML = "";
     if (!list.length) { box.innerHTML = '<div class="side-empty">还没有保存的路径</div>'; return; }
-    list.forEach(function (p, i) {
+    list.forEach(function (entry, i) {
+      var p = entry.path;
       var row = document.createElement("div");
       row.className = "saved-row";
       row.title = "点击填入导出框";
-      row.innerHTML = '<span class="p"></span><button class="copy-btn">复制</button><button class="del-btn">✕</button>';
+      row.innerHTML =
+        '<div class="saved-top"><span class="p"></span>' +
+        '<button class="copy-btn">复制</button><button class="del-btn">✕</button></div>' +
+        '<input class="note-input" placeholder="备注（可选，如：安全测试工程）" maxlength="60">';
       row.querySelector(".p").textContent = p;
+      row.querySelector(".note-input").value = entry.note || "";
       row.addEventListener("click", function (ev) {
-        if (ev.target.tagName === "BUTTON") return;
+        if (ev.target.tagName === "BUTTON" || ev.target.tagName === "INPUT") return;
         document.querySelectorAll(".cwd-input").forEach(function (el) { el.value = p; });
       });
       row.querySelector(".copy-btn").onclick = function (ev) {
@@ -603,6 +621,17 @@
         storeSavedCwds(next);
         renderSavedPaths();
       };
+      var note = row.querySelector(".note-input");
+      function saveNote() {
+        var list = savedCwds();
+        if (list[i]) { list[i].note = note.value.trim(); storeSavedCwds(list); }
+      }
+      note.addEventListener("click", function (ev) { ev.stopPropagation(); });
+      note.addEventListener("keydown", function (ev) {
+        ev.stopPropagation();
+        if (ev.key === "Enter") { saveNote(); note.blur(); }
+      });
+      note.addEventListener("blur", saveNote);
       box.appendChild(row);
     });
   }
@@ -611,14 +640,14 @@
     var p = currentCwd();
     if (!p) return;
     var list = savedCwds();
-    if (list.indexOf(p) === -1) { list.push(p); storeSavedCwds(list); renderSavedPaths(); }
+    if (!list.some(function (x) { return x.path === p; })) { list.push({ path: p, note: "" }); storeSavedCwds(list); renderSavedPaths(); }
   }
 
   $("savePathBtn").onclick = function () {
     var v = $("savePathInput").value.trim();
     if (!v) return;
     var list = savedCwds();
-    if (list.indexOf(v) === -1) { list.push(v); storeSavedCwds(list); }
+    if (!list.some(function (x) { return x.path === v; })) { list.push({ path: v, note: "" }); storeSavedCwds(list); }
     $("savePathInput").value = "";
     renderSavedPaths();
   };
