@@ -238,9 +238,9 @@
       <span class="info" id="runPageInfo"></span>
       <button id="runNext">下一页 ›</button>
       <select id="runPageSize">
-        <option value="3">3 个/页</option>
+        <option value="3" selected>3 个/页</option>
         <option value="5">5 个/页</option>
-        <option value="10" selected>10 个/页</option>
+        <option value="10">10 个/页</option>
         <option value="20">20 个/页</option>
         <option value="50">50 个/页</option>
       </select>
@@ -264,9 +264,9 @@
       <span class="info" id="pageInfo"></span>
       <button id="nextPage">下一页 ›</button>
       <select id="pageSize">
-        <option value="3">3 条/页</option>
+        <option value="3" selected>3 条/页</option>
         <option value="5">5 条/页</option>
-        <option value="10" selected>10 条/页</option>
+        <option value="10">10 条/页</option>
         <option value="20">20 条/页</option>
         <option value="50">50 条/页</option>
       </select>
@@ -315,7 +315,7 @@
 
 <script>
   var state = { runs: [], selected: null, counts: {}, issues: [], issueId: null,
-    msgs: [], page: 1, pageSize: 10, runPage: 1, runPageSize: 10,
+    msgs: [], page: 1, pageSize: 3, runPage: 1, runPageSize: 3,
     savedPage: 1, savedPageSize: 10, savedQuery: "", savedPages: 1 };
 
   function $(id) { return document.getElementById(id); }
