@@ -86,6 +86,7 @@
   }
   select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   select { min-width: 380px; cursor: pointer; }
+  .agent-sel { min-width: 0; width: auto; max-width: 220px; height: 34px; font-size: 13px; padding: 0 8px; }
   .search { position: relative; }
   .search input { width: 100%; padding-left: 32px; }
   .search::before {
@@ -282,6 +283,7 @@
           <div class="issue-dd-foot" id="issueDdFoot"></div>
         </div>
       </div>
+      <select id="agentSel" class="agent-sel" title="固定携带该智能体的平台初始指令；留空则按各运行实际执行的智能体自动带入"><option value="">智能体：自动</option></select>
       <button id="refreshBtn">刷新</button>
     </div>
   </div>
@@ -662,6 +664,22 @@
     return el ? el.value.trim() : "";
   }
 
+  function loadAgents() {
+    jfetch("/api/agents").then(function (res) {
+      if (!res.ok || !res.data || !res.data.agents) return;
+      var sel = $("agentSel");
+      var keep = sel.value;
+      sel.innerHTML = '<option value="">智能体：自动</option>';
+      res.data.agents.forEach(function (a) {
+        var opt = document.createElement("option");
+        opt.value = a.name;
+        opt.textContent = a.name;
+        sel.appendChild(opt);
+      });
+      sel.value = keep && res.data.agents.some(function (a) { return a.name === keep; }) ? keep : "";
+    });
+  }
+
   function exportRun(runOverride) {
     var run = runOverride || state.selected;
     var btn = run ? (state.selected ? $("exportOneBottom") : null) : $("exportAllBottom");
@@ -677,6 +695,7 @@
         run_ids: run ? null : (state.mergeSel ? Array.from(state.mergeSel) : []),
         issue_id: state.issueId,
         cwd: currentCwd(),
+        agent_name: $("agentSel").value,
       }),
     }).then(function (res) {
       buttons.forEach(function (b) { b.disabled = false; b.textContent = old; });
@@ -984,6 +1003,7 @@
   renderSavedPaths();
   loadIssues();
   loadSessions();
+  loadAgents();
 </script>
 </body>
 </html>

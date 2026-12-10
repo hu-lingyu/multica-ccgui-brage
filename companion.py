@@ -823,6 +823,13 @@ class Handler(BaseHTTPRequestHandler):
                 issues = fetch_issues(cli, profile, workspace, assignee_id)
                 self._json(200, {"issues": issues})
                 return
+            if parsed.path == "/api/agents":
+                cli = detect_cli()
+                profile = detect_profile(None)
+                workspace = detect_workspace(cli, profile)
+                agents = fetch_agents(cli, profile, workspace)
+                self._json(200, {"agents": [{"id": str(a.get("id") or ""), "name": str(a.get("name") or "")} for a in agents.values()]})
+                return
             if parsed.path == "/api/runs":
                 issue_id = (params.get("issue_id") or [""])[0]
                 if not issue_id:
@@ -936,14 +943,33 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             agents = {}
         blocks: list[str] = []
+        seen_agent_ids: set[str] = set()
+
+        def add_agent_block(agent: dict) -> None:
+            text = str(agent.get("instructions") or "").strip()
+            if not text or str(agent.get("id") or "") in seen_agent_ids:
+                return
+            seen_agent_ids.add(str(agent.get("id") or ""))
+            blocks.append(f"[Multica agent {agent.get('name') or 'agent'}] 平台初始指令：\n{text}")
+
+        # Explicit agent override: its instructions are always carried,
+        # regardless of which agent executed the runs.
+        override_name = str(body.get("agent_name") or "").strip()
+        if override_name:
+            matched = next(
+                (a for a in agents.values()
+                 if str(a.get("name") or "").strip().lower() == override_name.lower()),
+                None,
+            )
+            if not matched:
+                self._json(400, {"error": f"未找到智能体：{override_name}"})
+                return
+            add_agent_block(matched)
         for run in runs:
             agent = agents.get(str(run.get("agent_id") or ""))
             if not agent:
                 continue
-            text = str(agent.get("instructions") or "").strip()
-            if text:
-                name = str(agent.get("name") or run.get("agent_id") or "")
-                blocks.append(f"[Multica agent {name}] 平台初始指令：\n{text}")
+            add_agent_block(agent)
         agent_block = "\n\n".join(blocks)
         path_map.extend(collect_agent_paths(messages, cwd))
         path_map = [(old, new) for old, new in path_map if old]
