@@ -751,9 +751,10 @@
         saveCurrentCwd();
         out.className = "export-out ok";
         var mat = (res.data.materialized || []).length ? " · 已补齐 " + (res.data.materialized || []).length + " 个文档到本地项目" : "";
+        var trim = res.data.trimmed ? " · 历史较大，已省略较早的 " + res.data.trimmed + " 条消息以控制上下文（更早内容在 Multica 工单可查）" : "";
         var head = run ? ("已导出该运行 " + res.data.lines + " 条消息" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : "")) :
           ("已合并导出 " + res.data.run_count + " 个运行 · " + res.data.lines + " 条消息" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : ""));
-        head += mat;
+        head += mat + trim;
         out.innerHTML = "<b>" + head + "</b>到 Claude Code 会话文件" +
           '<code></code>在 IDEA 打开上述项目目录，CC GUI 历史列表里即可看到并续聊';
         out.querySelector("code").textContent = res.data.session_file;

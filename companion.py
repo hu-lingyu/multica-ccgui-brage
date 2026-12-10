@@ -198,6 +198,38 @@ def stamp(rec: dict, ts: str) -> dict:
     return rec
 
 
+# A merged export of many runs can exceed the model's context window: every
+# request then fails (e.g. HTTP 400) and the session is unusable, while a
+# freshly started one with the same model works fine. Keep the newest
+# messages that fit this budget; older history stays browsable in Multica.
+EXPORT_BUDGET_CHARS = 1_500_000
+
+
+def trim_messages_to_budget(messages: list[dict], budget: int) -> tuple[list[dict], int]:
+    """Return (kept, dropped): newest-first fill up to budget chars.
+
+    A leading tool_result would dangle its tool_use, so dropped prefix is
+    walked past until the first kept message is not a tool_result.
+    """
+    total = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+    if total <= budget:
+        return messages, 0
+    kept: list[dict] = []
+    size = 0
+    for m in reversed(messages):
+        s = len(json.dumps(m, ensure_ascii=False))
+        if kept and size + s > budget:
+            break
+        kept.append(m)
+        size += s
+    kept.reverse()
+    while kept and kept[0].get("type") == "tool_result":
+        kept.pop(0)
+    if not kept:
+        kept = messages[:1]
+    return kept, len(messages) - len(kept)
+
+
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str,
                 path_map: list[tuple[str, str]] | None = None,
                 agent_block: str | None = None) -> list[dict]:
@@ -966,6 +998,10 @@ class Handler(BaseHTTPRequestHandler):
             run_count = len(runs)
             path_map = [(r.get("work_dir") or "", cwd) for r in runs]
 
+        # Cap the carried history so the resumed session stays inside the
+        # model's context window; see EXPORT_BUDGET_CHARS.
+        messages, trimmed = trim_messages_to_budget(messages, EXPORT_BUDGET_CHARS)
+
         # Agent platform instructions (their Multica agent definition) are not
         # part of the run transcript; carry them as the session's opening
         # context so a resumed CC GUI session keeps the agent's role/rules.
@@ -1056,6 +1092,7 @@ class Handler(BaseHTTPRequestHandler):
             "session_file": str(out_path),
             "run_count": run_count,
             "lines": len(lines),
+            "trimmed": trimmed,
         })
         self._json(200, {
             "ok": True,
@@ -1065,6 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
             "materialized": made,
             "session_id": session,
             "lines": len(lines),
+            "trimmed": trimmed,
             "session_file": str(out_path),
             "cwd": cwd,
         })
