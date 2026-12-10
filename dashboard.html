@@ -247,6 +247,8 @@
   .issue-dd-ph { padding: 7px 9px; font-size: 13.5px; color: var(--muted); cursor: default; }
   .issue-dd-ph:hover { background: transparent; }
   .issue-dd-empty { padding: 10px 9px; font-size: 13.5px; color: var(--red); cursor: default; }
+  .chk { display: inline-flex; align-items: center; gap: 5px; font-size: 13.5px; color: var(--text-2, #555); white-space: nowrap; cursor: pointer; user-select: none; }
+  .chk input { margin: 0; accent-color: var(--accent, #6d5efc); }
   .issue-dd-empty:hover { background: transparent; }
   .issue-dd-foot { font-size: 12.5px; color: var(--muted); padding: 4px 9px 2px; }
   .el-pager-jumper input { width: 7ch; min-width: 52px; height: 30px; flex: none;
@@ -388,6 +390,7 @@
         </div>
         <select id="syncIssueSel"><option value="">选择工单会话…</option></select>
         <button id="refreshSessionsBtn">刷新会话</button>
+        <label class="chk" title="显示没有关联 Multica 工单的会话"><input type="checkbox" id="sessionIncludeRaw"> 包含非桥接导出</label>
         <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
       </div>
       <div class="hint">在 IDEA 的 CC GUI 里续聊后，把<b>新增</b>的对话以评论形式发回 Multica issue：自动跳过从 Multica 导入的历史内容，重复同步不会重复发。会话文件按时间倒序列出，issue 一般自动识别；没自动识别时手动选一下。</div>
@@ -428,7 +431,7 @@
     msgs: [], page: 1, pageSize: 3, runPage: 1, runPageSize: 3,
     savedPage: 1, savedPageSize: 5, savedQuery: "", savedPages: 1,
     history: [], histPage: 1, histPageSize: 5, histQuery: "",
-    sessions: [], sessionPath: "" };
+    sessions: [], sessionPath: "", sessionIncludeRaw: false };
 
   function $(id) { return document.getElementById(id); }
 
@@ -942,6 +945,7 @@
     var box = $("sessionDdItems");
     var f = (filter || "").trim().toLowerCase();
     var list = state.sessions.filter(function (s) {
+      if (!state.sessionIncludeRaw && !s.issue_hint && s.path !== state.sessionPath) return false;
       if (!f) return true;
       return sessionLabel(s).toLowerCase().indexOf(f) !== -1;
     });
@@ -1033,6 +1037,11 @@
     renderSessionOptions("");
     $("sessionDdInput").focus();
     updateSyncBtn();
+  };
+
+  $("sessionIncludeRaw").onchange = function () {
+    state.sessionIncludeRaw = this.checked;
+    renderSessionOptions($("sessionDdInput").value);
   };
 
   $("syncIssueSel").onchange = updateSyncBtn;
