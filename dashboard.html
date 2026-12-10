@@ -126,11 +126,15 @@
   .hist-row { cursor: default; }
   .hist-row:hover { transform: none; }
   #historyList { display: flex; flex-direction: column; gap: 8px; }
-  .hist-section-title { font-size: 13px; font-weight: 600; color: var(--muted);
-    margin: 12px 2px 6px; display: flex; gap: 8px; align-items: center; }
-  .hist-section-title:first-child { margin-top: 0; }
+  .hist-tabs { display: flex; gap: 6px; margin: 12px 0 10px; }
+  .hist-tab { font-size: 13px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line);
+    background: transparent; color: var(--muted); cursor: pointer; transition: all .15s; }
+  .hist-tab:hover { color: var(--fg); border-color: var(--accent); }
+  .hist-tab.active { background: linear-gradient(135deg, var(--accent), #7b5cf0);
+    color: #fff; border-color: transparent; font-weight: 600; box-shadow: 0 3px 10px var(--accent-soft); }
   .hist-count { font-size: 12px; color: var(--muted); background: var(--line);
     border-radius: 999px; padding: 1px 8px; font-weight: 500; }
+  .hist-tab.active .hist-count { color: rgba(255,255,255,.85); background: rgba(255,255,255,.18); }
   .hist-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
   .hist-toolbar .search { max-width: 320px; }
   button.ghost { padding: 7px 12px; font-size: 13px; font-weight: 500; }
@@ -437,6 +441,10 @@
         <button id="refreshHistoryBtn" class="ghost">刷新</button>
         <button id="clearHistoryBtn" class="ghost">清空</button>
       </div>
+      <div class="hist-tabs">
+        <button id="histTabExport" class="hist-tab active">Multica → CC GUI 导出 <span class="hist-count" id="histCountExport">0</span></button>
+        <button id="histTabSyncback" class="hist-tab">CC GUI → Multica 回写 <span class="hist-count" id="histCountSyncback">0</span></button>
+      </div>
       <div id="historyList"><div class="empty">暂无记录</div></div>
       <div class="el-pager" id="historyPager" hidden>
         <button class="el-pager-btn" id="historyPrev" title="上一页" aria-label="上一页">‹</button>
@@ -460,7 +468,7 @@
     mergeSel: null,
     msgs: [], page: 1, pageSize: 3, runPage: 1, runPageSize: 3,
     savedPage: 1, savedPageSize: 5, savedQuery: "", savedPages: 1,
-    history: [], histPage: 1, histPageSize: 5, histQuery: "",
+    history: [], histPage: 1, histPageSize: 5, histQuery: "", histTab: "export",
     sessions: [], sessionPath: "", sessionIncludeRaw: false };
 
   function $(id) { return document.getElementById(id); }
@@ -1129,44 +1137,44 @@
   }
 
   function filteredHistory() {
+    var isSync = state.histTab === "syncback";
     var f = (state.histQuery || "").trim().toLowerCase();
-    if (!f) return state.history.slice();
     return state.history.filter(function (e) {
-      return ((e.identifier || "") + " " + (e.title || "") + " " + (e.agent || "") +
-        " " + (e.cwd || "") + " " + (e.session_file || "")).toLowerCase().indexOf(f) !== -1;
+      if ((e.kind === "syncback") !== isSync) return false;
+      if (!f) return true;
+      return [e.identifier, e.issue_id, e.title, e.cwd, e.agent, e.session_file]
+        .some(function (v) { return String(v || "").toLowerCase().indexOf(f) >= 0; });
     });
   }
 
   function renderHistory() {
     var box = $("historyList");
+    var all = state.history;
+    var expItems = all.filter(function (e) { return e.kind !== "syncback"; });
+    var syncItems = all.filter(function (e) { return e.kind === "syncback"; });
+    $("histCountExport").textContent = expItems.length;
+    $("histCountSyncback").textContent = syncItems.length;
+    $("histTabExport").classList.toggle("active", state.histTab === "export");
+    $("histTabSyncback").classList.toggle("active", state.histTab === "syncback");
     var items = filteredHistory();
     var pages = Math.max(1, Math.ceil(items.length / state.histPageSize));
     if (state.histPage > pages) state.histPage = pages;
     box.innerHTML = "";
     $("historyPager").hidden = true;
-    if (!state.history.length) {
+    if (!all.length) {
       box.innerHTML = '<div class="empty">暂无记录</div>';
       return;
     }
     if (!items.length) {
-      box.innerHTML = '<div class="empty">没有匹配「' + escapeHtml(state.histQuery) + '」的记录</div>';
+      box.innerHTML = '<div class="empty">' +
+        (state.histTab === "syncback" ? "暂无回写记录" : "暂无导出记录") +
+        (state.histQuery ? "，没有匹配「" + escapeHtml(state.histQuery) + "」的记录" : "") +
+        "</div>";
       return;
     }
-    var pageItems = items.slice().reverse()
-      .slice((state.histPage - 1) * state.histPageSize, state.histPage * state.histPageSize);
-    var exports = items.filter(function (e) { return e.kind !== "syncback"; });
-    var syncbacks = items.filter(function (e) { return e.kind === "syncback"; });
-    function section(title, count, rows) {
-      var head = document.createElement("div");
-      head.className = "hist-section-title";
-      head.innerHTML = escapeHtml(title) + '<span class="hist-count">' + count + "</span>";
-      box.appendChild(head);
-      rows.forEach(function (e) { box.appendChild(historyRow(e)); });
-    }
-    section("Multica → CC GUI 导出", exports.length,
-      pageItems.filter(function (e) { return e.kind !== "syncback"; }));
-    section("CC GUI → Multica 回写", syncbacks.length,
-      pageItems.filter(function (e) { return e.kind === "syncback"; }));
+    items.slice().reverse()
+      .slice((state.histPage - 1) * state.histPageSize, state.histPage * state.histPageSize)
+      .forEach(function (e) { box.appendChild(historyRow(e)); });
     fillPagerNumbers("historyNumbers", state.histPage, pages,
       function (p) { state.histPage = p; renderHistory(); });
     $("historyPrev").disabled = state.histPage <= 1;
@@ -1210,6 +1218,12 @@
     $("historySearch").focus();
   };
   $("historyPrev").onclick = function () { if (state.histPage > 1) { state.histPage--; renderHistory(); } };
+  function pickHistTab(tab) {
+    if (state.histTab === tab) return;
+    state.histTab = tab; state.histPage = 1; renderHistory();
+  }
+  $("histTabExport").onclick = function () { pickHistTab("export"); };
+  $("histTabSyncback").onclick = function () { pickHistTab("syncback"); };
   $("historyNext").onclick = function () {
     var pages = Math.max(1, Math.ceil(filteredHistory().length / state.histPageSize));
     if (state.histPage < pages) { state.histPage++; renderHistory(); }
@@ -1226,7 +1240,7 @@
   };
   $("clearHistoryBtn").onclick = function () {
     if (!state.history.length) return;
-    if (!confirm("确定清空导出历史？")) return;
+    if (!confirm("确定清空全部历史记录（导出 + 回写）？")) return;
     jfetch("/api/history/clear", { method: "POST" }).then(function (res) {
       if (res.ok) loadHistory();
     });

@@ -1011,25 +1011,37 @@ def save_state(state: dict) -> None:
     (HERE / "companion.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _history_file(kind: str) -> Path:
+    return HERE / ("export-history.json" if kind == "export" else "syncback-history.json")
+
+
 def load_history() -> list[dict]:
-    history_file = HERE / "export-history.json"
-    if history_file.is_file():
-        try:
-            data = json.loads(history_file.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return [e for e in data if isinstance(e, dict)]
-        except Exception:
-            pass
-    return []
+    """Both stores merged, newest handled client-side; entries carry their kind."""
+    out: list[dict] = []
+    for kind in ("export", "syncback"):
+        f = _history_file(kind)
+        if f.is_file():
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    out.extend(e for e in data if isinstance(e, dict))
+            except Exception:
+                pass
+    return out
 
 
 def append_history(entry: dict) -> None:
-    history = load_history()
-    history.append(entry)
-    # Keep the log bounded; newest-first display happens client-side.
-    (HERE / "export-history.json").write_text(
-        json.dumps(history[-500:], ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    kind = entry.get("kind") or "export"
+    f = _history_file(kind)
+    try:
+        items = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            items = []
+    except Exception:
+        items = []
+    items.append(entry)
+    # Keep each store bounded; newest-first display happens client-side.
+    f.write_text(json.dumps(items[-500:], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def fetch_run_messages(cli: str, profile: str, workspace: str, run_id: str, issue_id: str | None) -> list[dict]:
@@ -1218,7 +1230,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_syncback(body)
                 return
             if parsed.path == "/api/history/clear":
-                (HERE / "export-history.json").write_text("[]", encoding="utf-8")
+                for kind in ("export", "syncback"):
+                    _history_file(kind).write_text("[]", encoding="utf-8")
                 self._json(200, {"ok": True})
                 return
             self._json(404, {"error": "not found"})
