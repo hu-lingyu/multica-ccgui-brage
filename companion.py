@@ -311,13 +311,13 @@ def _render_for_summary(messages: list[dict]) -> str:
     """Compact chronological rendering of a message zone for the summarizer.
 
     Tool outputs / long text are pre-trimmed (head+tail) so even a huge zone
-    fits one model call; when the zone still overflows, the OLDEST records are
-    dropped first (they overlap the issue context already verbatim at the
-    session opening) and the prompt says so.
+    fits one model call; when the zone still overflows, the NEWEST records are
+    kept (they matter most for the continuation) and the OLDEST are left out —
+    they overlap the issue context already verbatim at the session opening.
     """
     parts: list[str] = []
     size = 0
-    for m in messages:
+    for m in reversed(messages):
         ts = (m.get("created_at") or "")[:16]
         t = m.get("type")
         if t == "text":
@@ -340,6 +340,9 @@ def _render_for_summary(messages: list[dict]) -> str:
             break
         parts.append(chunk)
         size += len(chunk)
+    parts.reverse()
+    if len(parts) < len(messages):
+        parts.insert(0, "[注] 区间最旧的若干条记录未纳入摘要输入（其内容在工单上下文/评论中）。")
     return "\n".join(parts)
 
 
@@ -451,8 +454,11 @@ def compress_messages(
         kept, compressed, dropped = compress_messages_to_budget(messages, budget)
         return kept, compressed, dropped, 0
 
+    first_ts = (middle[0].get("created_at") or "")[:16]
+    last_ts = (middle[-1].get("created_at") or "")[:16]
+    span = f"{first_ts} → {last_ts}" if first_ts and last_ts else "时间未知"
     block = (
-        f"[Multica 历史压缩摘要] 以下较早的运行记录（{len(middle)} 条）已由模型压缩为语义摘要；"
+        f"[Multica 历史压缩摘要] 以下较早的运行记录（{span}，共 {len(middle)} 条）已由模型压缩为语义摘要；"
         f"原文可查 Multica 工单 {identifier}（完整消息流与评论）。续聊时以此摘要为历史背景：\n\n{summary}"
     )
     out = [
