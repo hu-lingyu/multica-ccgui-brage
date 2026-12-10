@@ -1004,7 +1004,8 @@
       item.className = "issue-dd-item" +
         (s.path === state.sessionPath ? " on" : "");
       item.innerHTML = '<span class="id">' + escapeHtml(s.issue_hint || "（非桥接导出）") + "</span>" +
-        '<span class="ttl">' + escapeHtml(s.project + " · " + s.mtime) + "</span>";
+        '<span class="ttl">' + escapeHtml((s.issue_title ? s.issue_title + " · " : "") +
+          s.project + " · " + s.mtime) + "</span>";
       item.title = s.path;
       item.onclick = function () {
         state.sessionPath = s.path;

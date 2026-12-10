@@ -801,9 +801,19 @@ def scan_sessions(limit: int = 60) -> list[dict]:
             cwd = rec.get("cwd") or cwd
         text0 = " ".join(t for t in texts if t)
         hint = None
+        title = ""
         m = SEED_RE.search(text0)
         if m:
             hint = m.group(1)
+            # The seed line carries the issue title right after the marker;
+            # pick the line that actually holds the marker (earlier lines may
+            # hold the agent platform instruction).
+            title = ""
+            for ln in text0.splitlines():
+                if SEED_RE.search(ln):
+                    after = SEED_RE.split(ln, 1)[-1].strip()
+                    title = after.splitlines()[0][:80] if after else ""
+                    break
         elif cwd and cwd in cwd_map:
             hint = cwd_map[cwd]
         items.append({
@@ -813,6 +823,7 @@ def scan_sessions(limit: int = 60) -> list[dict]:
             "mtime": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
             .strftime("%Y-%m-%d %H:%M"),
             "issue_hint": hint,
+            "issue_title": title,
         })
     return items
 
