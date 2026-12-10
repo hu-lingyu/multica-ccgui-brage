@@ -852,11 +852,9 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
 
 
 def compose_comment(messages: list[dict]) -> str:
-    body = []
-    for m in messages:
-        who = "**You (CC GUI)**" if m["role"] == "user" else "**Claude Code**"
-        body.append(f"### {who}\n\n{m['text']}\n")
-    return "\n".join(body).rstrip() + "\n"
+    """Original conversation form: plain turns, no added headings."""
+    parts = [m["text"].strip() for m in messages if m["text"].strip()]
+    return "\n\n".join(parts) + "\n"
 
 
 def sync_watermark(issue_id: str) -> dict | None:
