@@ -216,13 +216,16 @@
     border-radius: 6px; }
   .el-pager-jumper { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 2px; }
   .issue-dd { position: relative; flex: 1 1 auto; min-width: 420px; max-width: none; }
-  .issue-dd-btn { width: 100%; display: flex; align-items: center; gap: 8px;
-    text-align: left; font-size: 13.5px; padding: 8px 12px; white-space: nowrap; overflow: hidden;
+  .issue-dd-input { width: 100%; box-sizing: border-box; text-align: left; font-size: 13.5px;
+    padding: 8px 30px 8px 12px; white-space: nowrap; overflow: hidden;
     border: 1px solid var(--line); border-radius: 6px; background: var(--card);
     color: var(--fg); outline: none; }
-  .issue-dd-btn .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .issue-dd-btn .caret { flex: none; font-size: 11px; color: var(--muted); transition: transform .15s; }
-  .issue-dd.open .issue-dd-btn .caret { transform: rotate(180deg); }
+  .issue-dd-input:focus { border-color: var(--accent); }
+  .issue-clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    width: 18px; height: 18px; border: none; border-radius: 50%; background: var(--line);
+    color: var(--muted); font-size: 11px; line-height: 1; cursor: pointer; padding: 0;
+    display: flex; align-items: center; justify-content: center; z-index: 5; }
+  .issue-clear:hover { background: var(--accent-soft); color: var(--fg); }
   .issue-dd-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30;
     background: var(--card); border: 1px solid var(--line); border-radius: 10px;
     box-shadow: 0 8px 24px rgba(0,0,0,.12); max-height: 480px; overflow-y: auto;
@@ -240,16 +243,6 @@
   .issue-dd-empty { padding: 10px 9px; font-size: 13.5px; color: var(--red); cursor: default; }
   .issue-dd-empty:hover { background: transparent; }
   .issue-dd-foot { font-size: 12.5px; color: var(--muted); padding: 4px 9px 2px; }
-  .issue-dd-search { position: relative; margin-bottom: 6px; }
-  .issue-dd-search > input { width: 100%; box-sizing: border-box; font-size: 13.5px; padding: 7px 28px 7px 10px;
-    border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg);
-    outline: none; }
-  .issue-dd-search > input:focus { border-color: var(--accent); }
-  .issue-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-    width: 18px; height: 18px; border: none; border-radius: 50%; background: var(--line);
-    color: var(--muted); font-size: 11px; line-height: 1; cursor: pointer; padding: 0;
-    display: flex; align-items: center; justify-content: center; }
-  .issue-clear:hover { background: var(--accent-soft); color: var(--fg); }
   .el-pager-jumper input { width: 7ch; min-width: 52px; height: 30px; flex: none;
     box-sizing: border-box; padding: 0 2px;
     text-align: center; font-size: 13px;
@@ -282,12 +275,9 @@
   <div class="card">
     <div class="row">
       <div class="issue-dd grow" id="issueDd">
-        <button type="button" class="issue-dd-btn" id="issueDdBtn"><span class="txt" id="issueDdTxt">选择工单会话…</span><span class="caret">▼</span></button>
+        <input id="issueDdInput" class="issue-dd-input" placeholder="选择工单会话…（输入编号或标题搜索）" autocomplete="off">
+        <button type="button" class="issue-clear" id="issueClear" hidden title="清空">✕</button>
         <div class="issue-dd-menu" id="issueDdMenu">
-          <div class="issue-dd-search">
-            <input id="issueSearch" placeholder="搜索 issue（编号或标题关键词）" autocomplete="off">
-            <button type="button" class="issue-clear" id="issueClear" hidden title="清空搜索">✕</button>
-          </div>
           <div id="issueDdItems"></div>
           <div class="issue-dd-foot" id="issueDdFoot"></div>
         </div>
@@ -571,9 +561,14 @@
   function refreshIssueDdBtn() {
     var cur = null;
     state.issues.forEach(function (i) { if (i.id === state.issueId) cur = i; });
-    $("issueDdTxt").textContent = cur
+    $("issueDdInput").value = cur
       ? ((cur.identifier || cur.id) + " · " + (cur.title || "").slice(0, 40))
-      : "选择工单会话…";
+      : "";
+    $("issueClear").hidden = !$("issueDdInput").value;
+  }
+
+  function issueLabel(issue) {
+    return (issue.identifier || issue.id) + " · " + (issue.title || "").slice(0, 40);
   }
 
   function renderIssueOptions(filter) {
@@ -603,8 +598,8 @@
         '<span class="ttl">' + escapeHtml((issue.title || "").slice(0, 60)) + "</span>";
       item.onclick = function () {
         state.issueId = issue.id;
-        $("issueSearch").value = "";
-        $("issueClear").hidden = true;
+        $("issueDdInput").value = issueLabel(issue);
+        $("issueClear").hidden = false;
         issueSelected();
       };
       box.appendChild(item);
@@ -628,7 +623,7 @@
     $("workArea").hidden = !v;
     $("noIssueHint").hidden = !!v;
     refreshIssueDdBtn();
-    renderIssueOptions($("issueSearch").value);
+    renderIssueOptions($("issueDdInput").value);
     if (!v) return;
     jfetch("/api/runs?issue_id=" + encodeURIComponent(v)).then(function (res) {
       state.runs = (res.data && res.data.runs) || [];
@@ -665,7 +660,7 @@
         return;
       }
       state.issues = res.data.issues;
-      renderIssueOptions($("issueSearch").value);
+      renderIssueOptions($("issueDdInput").value);
     });
   }
 
@@ -739,33 +734,32 @@
 
   function openIssueDd() {
     $("issueDd").classList.add("open");
-    $("issueClear").hidden = !$("issueSearch").value;
-    $("issueSearch").focus();
+    // Reopening after a selection shows the full list: the input holds the
+    // selected issue's label, which must not act as a search filter.
+    var cur = null;
+    state.issues.forEach(function (i) { if (i.id === state.issueId) cur = i; });
+    if (cur && $("issueDdInput").value === issueLabel(cur)) renderIssueOptions("");
+    $("issueClear").hidden = !$("issueDdInput").value;
   }
   function closeIssueDd() { $("issueDd").classList.remove("open"); }
-  $("issueDdBtn").onclick = function (ev) {
-    ev.stopPropagation();
-    $("issueDd").classList.toggle("open");
-    if ($("issueDd").classList.contains("open")) {
-      $("issueClear").hidden = !$("issueSearch").value;
-      $("issueSearch").focus();
-    }
-  };
+  $("issueDdInput").onfocus = openIssueDd;
+  $("issueDdInput").onclick = function (ev) { ev.stopPropagation(); openIssueDd(); };
   document.addEventListener("click", function (ev) {
     if (!$("issueDd").contains(ev.target)) closeIssueDd();
   });
   document.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape") closeIssueDd();
   });
-  $("issueSearch").oninput = function () {
+  $("issueDdInput").oninput = function () {
     renderIssueOptions(this.value);
     $("issueClear").hidden = !this.value;
   };
-  $("issueClear").onclick = function () {
-    $("issueSearch").value = "";
+  $("issueClear").onclick = function (ev) {
+    ev.stopPropagation();
+    $("issueDdInput").value = "";
     $("issueClear").hidden = true;
     renderIssueOptions("");
-    $("issueSearch").focus();
+    $("issueDdInput").focus();
   };
   $("refreshBtn").onclick = loadIssues;
   document.querySelectorAll(".export-one").forEach(function (b) {
