@@ -689,9 +689,16 @@
     $("issueDdFoot").innerHTML = f
       ? (list.length ? "匹配 " + list.length + " / " + state.issues.length + " 个 issue" : '<span style="color:var(--red)">没有匹配的 issue</span>')
       : "";
-    if (list.length === 1 && !state.issueId) {
-      state.issueId = list[0].id;
-      issueSelected();
+    // Auto-select only when the query is an exact issue label (identifier or
+    // full title); a single *filtered* match must not hijack mid-typing.
+    if (!state.issueId && f && list.length === 1) {
+      var only = list[0];
+      var label = (only.identifier || "").trim().toLowerCase();
+      var fullTitle = (only.title || "").trim().toLowerCase();
+      if (f === label || f === fullTitle) {
+        state.issueId = only.id;
+        issueSelected();
+      }
     }
   }
 
