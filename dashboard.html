@@ -1157,7 +1157,6 @@
     var exports = items.filter(function (e) { return e.kind !== "syncback"; });
     var syncbacks = items.filter(function (e) { return e.kind === "syncback"; });
     function section(title, count, rows) {
-      if (!rows.length) return;
       var head = document.createElement("div");
       head.className = "hist-section-title";
       head.innerHTML = escapeHtml(title) + '<span class="hist-count">' + count + "</span>";
