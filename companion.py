@@ -867,6 +867,13 @@ class Handler(BaseHTTPRequestHandler):
             task_id = messages[0].get("task_id", run_id) if messages else run_id
             session = session_id_for(task_id)
             run_count = 1
+            # work_dir comes from the run record; fall back to no rewrite
+            # if the run cannot be found in the issue's run list.
+            run = next(
+                (r for r in fetch_runs(cli, profile, workspace, issue_id)
+                 if str(r.get("id")) == str(run_id)),
+                {},
+            )
             path_map = [(run.get("work_dir") or "", cwd)]
         else:
             # Merged mode: one session carrying the selected runs of this
