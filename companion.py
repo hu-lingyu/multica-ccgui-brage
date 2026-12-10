@@ -199,7 +199,8 @@ def stamp(rec: dict, ts: str) -> dict:
 
 
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str,
-                path_map: list[tuple[str, str]] | None = None) -> list[dict]:
+                path_map: list[tuple[str, str]] | None = None,
+                agent_block: str | None = None) -> list[dict]:
     """Transform Multica TaskMessagePayload records into Claude Code JSONL lines."""
     lines: list[dict] = []
     parent: str | None = None
@@ -214,6 +215,23 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
         rec["isSidechain"] = False
         lines.append(rec)
         parent = rec["uuid"]
+
+    # The agent's platform instructions (Multica agent definition) are not part
+    # of the run transcript; carry them as the session's opening context so a
+    # resumed CC GUI session keeps the agent's role and rules.
+    if agent_block:
+        emit(
+            stamp(
+                {
+                    "type": "user",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": agent_block}],
+                    },
+                },
+                "",
+            )
+        )
 
     if issue is not None:
         emit(
@@ -703,6 +721,16 @@ def fetch_runs(cli: str, profile: str, workspace: str, issue_id: str) -> list[di
     return data
 
 
+def fetch_agents(cli: str, profile: str, workspace: str) -> dict[str, dict]:
+    """Workspace agents keyed by id, for their platform instructions."""
+    out = run_cli(cli, ["agent", "list", "--profile", profile, "--workspace-id", workspace])
+    data = json.loads(out)
+    agents = data if isinstance(data, list) else (data.get("agents") or [])
+    if not isinstance(agents, list):
+        raise RuntimeError("unexpected agent list payload")
+    return {str(a.get("id")): a for a in agents if isinstance(a, dict) and a.get("id")}
+
+
 def run_title(run: dict, cache: dict) -> str:
     """Label for a run in the list: prefer the trigger summary (agent + action,
     as Multica's history view shows), fall back to message text."""
@@ -869,12 +897,13 @@ class Handler(BaseHTTPRequestHandler):
             run_count = 1
             # work_dir comes from the run record; fall back to no rewrite
             # if the run cannot be found in the issue's run list.
-            run = next(
-                (r for r in fetch_runs(cli, profile, workspace, issue_id)
-                 if str(r.get("id")) == str(run_id)),
-                {},
-            )
-            path_map = [(run.get("work_dir") or "", cwd)]
+            runs = [
+                r for r in fetch_runs(cli, profile, workspace, issue_id)
+                if str(r.get("id")) == str(run_id)
+            ]
+            if not runs:
+                runs = [{"id": run_id, "agent_id": None, "work_dir": ""}]
+            path_map = [(runs[0].get("work_dir") or "", cwd)]
         else:
             # Merged mode: one session carrying the selected runs of this
             # issue, chronological across runs (earliest selected run first).
@@ -896,6 +925,21 @@ class Handler(BaseHTTPRequestHandler):
             session = session_id_for(task_id)
             run_count = len(runs)
             path_map = [(r.get("work_dir") or "", cwd) for r in runs]
+
+        # Agent platform instructions (their Multica agent definition) are not
+        # part of the run transcript; carry them as the session's opening
+        # context so a resumed CC GUI session keeps the agent's role/rules.
+        agents = fetch_agents(cli, profile, workspace)
+        blocks: list[str] = []
+        for run in runs:
+            agent = agents.get(str(run.get("agent_id") or ""))
+            if not agent:
+                continue
+            text = str(agent.get("instructions") or "").strip()
+            if text:
+                name = str(agent.get("name") or run.get("agent_id") or "")
+                blocks.append(f"[Multica agent {name}] 平台初始指令：\n{text}")
+        agent_block = "\n\n".join(blocks)
         path_map.extend(collect_agent_paths(messages, cwd))
         path_map = [(old, new) for old, new in path_map if old]
         # Tool inputs sometimes quote paths JSON-escaped (doubled or quadrupled
@@ -904,7 +948,7 @@ class Handler(BaseHTTPRequestHandler):
         for o, n in list(path_map):
             for times in (2, 4):
                 path_map.append((o.replace("\\", "\\" * times), n.replace("\\", "\\" * times)))
-        lines = build_lines(messages, issue, task_id, cwd, session, path_map)
+        lines = build_lines(messages, issue, task_id, cwd, session, path_map, agent_block)
         # Chips may reference agent-machine files that never made it to this
         # disk — download the issue's attachments to fill those gaps.
         made = materialize_attachments(cli, profile, workspace, issue_id,
