@@ -1129,7 +1129,8 @@
       "<span></span>";
     row.querySelector(".meta span:last-child").textContent =
       (e.exported_at || "") + " · " +
-      (isSync ? (e.posted || 0) + " 条消息回写" :
+      (isSync ? ((e.posted || 0) + " 条消息回写 · " +
+        String(e.session_file || "").split(/[\\/]/).pop()) :
         ((e.agent || "自动") + " · " + (e.cwd || "") +
          " · " + (e.run_count || 1) + " 运行 / " + (e.lines || 0) + " 行"));
     row.title = e.session_file || "";

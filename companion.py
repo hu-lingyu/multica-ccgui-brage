@@ -933,9 +933,11 @@ def sync_back(issue_id: str, session_path: str) -> dict:
     except RuntimeError as exc:
         return {"ok": False, "error": str(exc), "posted": posted}
     try:
-        ident = ""
+        ident, title = "", ""
         try:
-            ident = str(fetch_issue(cli, profile, workspace, issue_id).get("identifier") or "")
+            issue = fetch_issue(cli, profile, workspace, issue_id)
+            ident = str(issue.get("identifier") or "")
+            title = str(issue.get("title") or "")
         except Exception:
             pass
         append_history({
@@ -943,6 +945,7 @@ def sync_back(issue_id: str, session_path: str) -> dict:
             "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "issue_id": issue_id,
             "identifier": ident,
+            "title": title,
             "session_file": session_path,
             "posted": posted,
         })
