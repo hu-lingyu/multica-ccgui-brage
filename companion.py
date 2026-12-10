@@ -700,6 +700,27 @@ def save_state(state: dict) -> None:
     (HERE / "companion.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def load_history() -> list[dict]:
+    history_file = HERE / "export-history.json"
+    if history_file.is_file():
+        try:
+            data = json.loads(history_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [e for e in data if isinstance(e, dict)]
+        except Exception:
+            pass
+    return []
+
+
+def append_history(entry: dict) -> None:
+    history = load_history()
+    history.append(entry)
+    # Keep the log bounded; newest-first display happens client-side.
+    (HERE / "export-history.json").write_text(
+        json.dumps(history[-500:], ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
 def fetch_run_messages(cli: str, profile: str, workspace: str, run_id: str, issue_id: str | None) -> list[dict]:
     cmd_args = ["issue", "run-messages", "--profile", profile, "--workspace-id", workspace]
     if issue_id:
@@ -867,6 +888,9 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/sessions":
                 self._json(200, {"sessions": scan_sessions()})
                 return
+            if parsed.path == "/api/history":
+                self._json(200, {"history": load_history()})
+                return
             self._json(404, {"error": "not found"})
         except Exception as e:
             self._json(502, {"error": str(e)})
@@ -881,6 +905,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/syncback":
                 self._handle_syncback(body)
+                return
+            if parsed.path == "/api/history/clear":
+                (HERE / "export-history.json").write_text("[]", encoding="utf-8")
+                self._json(200, {"ok": True})
                 return
             self._json(404, {"error": "not found"})
         except Exception as e:
@@ -1018,6 +1046,17 @@ class Handler(BaseHTTPRequestHandler):
         if lines:
             state.setdefault("session_boundaries", {})[str(out_path)] = lines[-1]["uuid"]
         save_state(state)
+        append_history({
+            "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "issue_id": str(issue.get("id") or issue_id),
+            "identifier": str(issue.get("identifier") or ""),
+            "title": str(issue.get("title") or ""),
+            "agent": override_name or "自动",
+            "cwd": cwd,
+            "session_file": str(out_path),
+            "run_count": run_count,
+            "lines": len(lines),
+        })
         self._json(200, {
             "ok": True,
             "run_id": run_id,

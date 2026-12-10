@@ -116,6 +116,8 @@
   }
   .run:hover { background: var(--accent-soft); border-color: var(--accent); transform: translateY(-1px); }
   .run.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .hist-row { cursor: default; }
+  .hist-row:hover { transform: none; }
   .run .pick { flex: none; width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
   .run .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
   .run.running .dot { background: var(--green); animation: pulse 1.6s ease-out infinite; }
@@ -267,6 +269,7 @@
   <nav class="tabs">
     <button class="tab active" data-tab="out">Multica → CC GUI</button>
     <button class="tab" data-tab="back">CC GUI → Multica</button>
+    <button class="tab" data-tab="history">历史</button>
   </nav>
 
   <div class="tabpanel" id="panel-out">
@@ -381,13 +384,25 @@
       <div id="syncOut"></div>
     </div>
   </div>
+
+  <div class="tabpanel" id="panel-history" hidden>
+    <div class="card">
+      <div class="row">
+        <button id="refreshHistoryBtn">刷新历史</button>
+        <button id="clearHistoryBtn">清空历史</button>
+        <span class="hint grow" id="historyCount"></span>
+      </div>
+      <div id="historyList"><div class="empty">暂无导出记录</div></div>
+    </div>
+  </div>
 </div>
 
 <script>
   var state = { runs: [], selected: null, counts: {}, issues: [], issueId: null,
     mergeSel: null,
     msgs: [], page: 1, pageSize: 3, runPage: 1, runPageSize: 3,
-    savedPage: 1, savedPageSize: 10, savedQuery: "", savedPages: 1 };
+    savedPage: 1, savedPageSize: 10, savedQuery: "", savedPages: 1,
+    history: [] };
 
   function $(id) { return document.getElementById(id); }
 
@@ -716,6 +731,7 @@
         out.innerHTML = "<b>" + head + "</b>到 Claude Code 会话文件" +
           '<code></code>在 IDEA 打开上述项目目录，CC GUI 历史列表里即可看到并续聊';
         out.querySelector("code").textContent = res.data.session_file;
+        loadHistory();
       } else {
         out.className = "export-out err";
         out.innerHTML = "导出失败：" + JSON.stringify((res.data && res.data.error) || "未知错误");
@@ -966,17 +982,66 @@
     });
   };
 
+  function historyRow(e) {
+    var row = document.createElement("div");
+    row.className = "run hist-row";
+    row.innerHTML = '<span class="dot"></span><div class="meta"></div>';
+    row.querySelector(".meta").innerHTML =
+      '<span class="title">' + escapeHtml((e.identifier || e.issue_id || "—") +
+        (e.title ? " · " + e.title : "")) + "</span>" +
+      "<span></span>";
+    row.querySelector(".meta span:last-child").textContent =
+      (e.exported_at || "") + " · " + (e.agent || "自动") + " · " + (e.cwd || "") +
+      " · " + (e.run_count || 1) + " 运行 / " + (e.lines || 0) + " 行";
+    row.title = e.session_file || "";
+    return row;
+  }
+
+  function renderHistory() {
+    var box = $("historyList");
+    box.innerHTML = "";
+    var items = state.history;
+    $("historyCount").textContent = items.length ? ("共 " + items.length + " 条，新记录在前") : "";
+    if (!items.length) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "暂无导出记录";
+      box.appendChild(empty);
+      return;
+    }
+    items.slice().reverse().forEach(function (e) { box.appendChild(historyRow(e)); });
+  }
+
+  function loadHistory() {
+    jfetch("/api/history").then(function (res) {
+      if (res.ok && res.data) {
+        state.history = res.data.history || [];
+        renderHistory();
+      }
+    });
+  }
+
   function showTab(name) {
     document.querySelectorAll(".tab").forEach(function (t) {
       t.classList.toggle("active", t.getAttribute("data-tab") === name);
     });
     $("panel-out").hidden = name !== "out";
     $("panel-back").hidden = name !== "back";
+    $("panel-history").hidden = name !== "history";
+    if (name === "history") loadHistory();
   }
   document.querySelectorAll(".tab").forEach(function (t) {
     t.onclick = function () { showTab(t.getAttribute("data-tab")); };
   });
   $("refreshSessionsBtn").onclick = loadSessions;
+  $("refreshHistoryBtn").onclick = loadHistory;
+  $("clearHistoryBtn").onclick = function () {
+    if (!state.history.length) return;
+    if (!confirm("确定清空导出历史？")) return;
+    jfetch("/api/history/clear", { method: "POST" }).then(function (res) {
+      if (res.ok) loadHistory();
+    });
+  };
 
   $("pathSearch").oninput = function () {
     state.savedQuery = this.value; state.savedPage = 1;
