@@ -851,12 +851,8 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
     return out
 
 
-def compose_comment(messages: list[dict], issue: dict | None) -> str:
-    ident = (issue or {}).get("identifier") or ""
-    head = f"## CC GUI 续聊同步（Claude Code 会话）\n\n"
-    if ident:
-        head += f"来自 Multica issue **{ident}** 的 IDE 会话续聊，共 {len(messages)} 条消息：\n\n"
-    body = [head]
+def compose_comment(messages: list[dict]) -> str:
+    body = []
     for m in messages:
         who = "**You (CC GUI)**" if m["role"] == "user" else "**Claude Code**"
         body.append(f"### {who}\n\n{m['text']}\n")
@@ -897,7 +893,7 @@ def find_import_boundary(session_path: str) -> str | None:
     return last
 
 
-def sync_back(issue_id: str, session_path: str, issue: dict | None) -> dict:
+def sync_back(issue_id: str, session_path: str) -> dict:
     """Post the CC GUI conversation back to the Multica issue as one comment.
     Only content created after the imported history is carried: the export
     boundary first, then the last synced watermark, then the last imported
@@ -1383,11 +1379,7 @@ class Handler(BaseHTTPRequestHandler):
         if not issue_id:
             self._json(400, {"error": "issue_id required"})
             return
-        cli = detect_cli()
-        profile = detect_profile(None)
-        workspace = detect_workspace(cli, profile)
-        issue = fetch_issue(cli, profile, workspace, issue_id)
-        result = sync_back(issue_id, session_file, issue)
+        result = sync_back(issue_id, session_file)
         self._json(200, result)
 
 
