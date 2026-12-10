@@ -200,34 +200,80 @@ def stamp(rec: dict, ts: str) -> dict:
 
 # A merged export of many runs can exceed the model's context window: every
 # request then fails (e.g. HTTP 400) and the session is unusable, while a
-# freshly started one with the same model works fine. Keep the newest
-# messages that fit this budget; older history stays browsable in Multica.
+# freshly started one with the same model works fine. Compress older content
+# (tool outputs / long text get head+tail) instead of dropping whole messages,
+# so the agent keeps full conversation structure and can still read the tail
+# of every tool result. EXPORT_BUDGET_CHARS is the JSONL size budget.
 EXPORT_BUDGET_CHARS = 1_500_000
+TOOL_RESULT_HEAD, TOOL_RESULT_TAIL = 900, 500
+TEXT_HEAD, TEXT_TAIL = 1200, 300
+INPUT_HEAD, INPUT_TAIL = 600, 200
 
 
-def trim_messages_to_budget(messages: list[dict], budget: int) -> tuple[list[dict], int]:
-    """Return (kept, dropped): newest-first fill up to budget chars.
+def _cap_text(s: str, head: int, tail: int) -> str:
+    if len(s) <= head + tail:
+        return s
+    return s[:head] + f"\n…[已压缩，省略 {len(s) - head - tail} 字符；完整内容见 Multica 工单]…\n" + s[-tail:]
 
-    A leading tool_result would dangle its tool_use, so dropped prefix is
-    walked past until the first kept message is not a tool_result.
+
+def _cap_strings(value, head: int, tail: int, depth: int = 0):
+    """Recursively cap string leaves; dict/list structure is preserved."""
+    if depth > 6:
+        return value
+    if isinstance(value, str):
+        return _cap_text(value, head, tail)
+    if isinstance(value, dict):
+        return {k: _cap_strings(v, head, tail, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_cap_strings(v, head, tail, depth + 1) for v in value]
+    return value
+
+
+def compress_message(m: dict) -> dict:
+    """Shrink one message's bulky payloads while keeping its structure."""
+    out = dict(m)
+    t = m.get("type")
+    if t == "tool_result":
+        out["output"] = _cap_strings(m.get("output") or "", TOOL_RESULT_HEAD, TOOL_RESULT_TAIL)
+    elif t == "text":
+        out["content"] = _cap_text(m.get("content") or "", TEXT_HEAD, TEXT_TAIL)
+    elif t == "tool_use":
+        out["input"] = _cap_strings(m.get("input") or {}, INPUT_HEAD, INPUT_TAIL)
+    return out
+
+
+def compress_messages_to_budget(messages: list[dict], budget: int) -> tuple[list[dict], int, int]:
+    """Return (messages, compressed_count, dropped_count).
+
+    The newest messages stay verbatim; older ones get payloads compressed.
+    Only when even compressed content overflows does the oldest prefix drop,
+    walked past any leading tool_result so no tool_use loses its result.
     """
     total = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
     if total <= budget:
-        return messages, 0
-    kept: list[dict] = []
+        return messages, 0, 0
+
+    # Newest verbatim within ~55% of the budget; the rest gets compressed.
     size = 0
-    for m in reversed(messages):
-        s = len(json.dumps(m, ensure_ascii=False))
-        if kept and size + s > budget:
+    split = len(messages)
+    for i in range(len(messages) - 1, -1, -1):
+        s = len(json.dumps(messages[i], ensure_ascii=False))
+        if size + s > budget * 0.55:
             break
-        kept.append(m)
         size += s
-    kept.reverse()
+        split = i
+
+    kept = [compress_message(m) if i < split else messages[i] for i, m in enumerate(messages)]
+    kept_size = sum(len(json.dumps(m, ensure_ascii=False)) for m in kept)
+    while kept and kept_size > budget:
+        dropped = kept.pop(0)
+        kept_size -= len(json.dumps(dropped, ensure_ascii=False))
     while kept and kept[0].get("type") == "tool_result":
         kept.pop(0)
     if not kept:
-        kept = messages[:1]
-    return kept, len(messages) - len(kept)
+        kept = [messages[-1]]
+    compressed = sum(1 for i, m in enumerate(messages) if i < split)
+    return kept, compressed, len(messages) - len(kept)
 
 
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str,
@@ -998,9 +1044,9 @@ class Handler(BaseHTTPRequestHandler):
             run_count = len(runs)
             path_map = [(r.get("work_dir") or "", cwd) for r in runs]
 
-        # Cap the carried history so the resumed session stays inside the
-        # model's context window; see EXPORT_BUDGET_CHARS.
-        messages, trimmed = trim_messages_to_budget(messages, EXPORT_BUDGET_CHARS)
+        # Compress older history so the resumed session fits the model's
+        # context window; see EXPORT_BUDGET_CHARS.
+        messages, compressed, dropped = compress_messages_to_budget(messages, EXPORT_BUDGET_CHARS)
 
         # Agent platform instructions (their Multica agent definition) are not
         # part of the run transcript; carry them as the session's opening
@@ -1092,7 +1138,8 @@ class Handler(BaseHTTPRequestHandler):
             "session_file": str(out_path),
             "run_count": run_count,
             "lines": len(lines),
-            "trimmed": trimmed,
+            "compressed": compressed,
+            "dropped": dropped,
         })
         self._json(200, {
             "ok": True,
@@ -1102,7 +1149,8 @@ class Handler(BaseHTTPRequestHandler):
             "materialized": made,
             "session_id": session,
             "lines": len(lines),
-            "trimmed": trimmed,
+            "compressed": compressed,
+            "dropped": dropped,
             "session_file": str(out_path),
             "cwd": cwd,
         })
