@@ -51,31 +51,38 @@
     -webkit-font-smoothing: antialiased;
   }
   .wrap { max-width: 1560px; margin: 0 auto; }
-  header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  header {
+    display: flex; align-items: center; gap: 14px; margin-bottom: 18px;
+    background: linear-gradient(135deg, var(--accent-soft), rgba(155,108,245,.06) 55%, transparent);
+    border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px;
+  }
   .logo {
-    width: 40px; height: 40px; border-radius: 11px; flex: none;
+    width: 44px; height: 44px; border-radius: 13px; flex: none;
     background: linear-gradient(135deg, var(--accent), #9b6cf5);
-    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 12px;
-    letter-spacing: .5px; box-shadow: var(--shadow);
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
+    letter-spacing: .5px; box-shadow: 0 4px 14px var(--accent-soft);
   }
-  h1 { font-size: 19px; margin: 0; letter-spacing: .2px; }
-  .sub { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
-  .tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 3px 0 0; }
+  .tabs {
+    display: flex; gap: 4px; margin-bottom: 18px; flex-wrap: wrap;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 4px; box-shadow: var(--shadow);
+  }
   .tab {
-    padding: 10px 18px; border-radius: 10px; border: 1px solid var(--line);
-    background: var(--card); font-weight: 600; font-size: 14.5px;
+    padding: 8px 16px; border-radius: 9px; border: none;
+    background: transparent; font-weight: 600; font-size: 14px;
     color: var(--muted); cursor: pointer; transition: all .15s;
-    box-shadow: var(--shadow);
   }
-  .tab:hover { color: var(--fg); border-color: var(--accent); }
+  .tab:hover { color: var(--fg); background: var(--accent-soft); }
   .tab.active {
     background: linear-gradient(135deg, var(--accent), #7b5cf0);
-    color: #fff; border: none; box-shadow: 0 3px 12px var(--accent-soft);
+    color: #fff; box-shadow: 0 3px 10px var(--accent-soft);
   }
   .card {
     background: var(--card); border: 1px solid var(--line);
-    border-radius: var(--radius); box-shadow: var(--shadow);
-    padding: 18px; margin-bottom: 16px;
+    border-radius: 14px; box-shadow: var(--shadow);
+    padding: 20px; margin-bottom: 16px;
   }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .grow { flex: 1; min-width: 200px; }
@@ -260,6 +267,17 @@
   .el-pager-jumper input::-webkit-outer-spin-button,
   .el-pager-jumper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .el-pager-jumper input { -moz-appearance: textfield; }
+  .sync-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .sync-actions { display: flex; gap: 10px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+  #syncIssueSel { min-width: 0; width: 232px; flex: none; }
+  #panel-back .issue-dd { min-width: 320px; flex: 1 1 300px; }
+  .sync-empty {
+    border: 1.5px dashed var(--line); border-radius: 12px; padding: 30px 20px;
+    text-align: center; color: var(--muted); font-size: 14px; margin-top: 14px;
+  }
+  .sync-empty[hidden] { display: none; }
+  .foot { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 6px; opacity: .75; }
+  button:active:not(:disabled) { transform: translateY(1px); }
 </style>
 </head>
 <body>
@@ -380,7 +398,7 @@
 
   <div class="tabpanel" id="panel-back" hidden>
     <div class="card">
-      <div class="row">
+      <div class="sync-row">
         <div class="issue-dd grow" id="sessionDd">
           <input id="sessionDdInput" class="issue-dd-input" placeholder="选择 CC GUI 会话文件…（输入编号、路径或时间搜索）" autocomplete="off">
           <button type="button" class="issue-clear" id="sessionClear" hidden title="清空">✕</button>
@@ -388,12 +406,17 @@
             <div class="issue-dd-items" id="sessionDdItems"></div>
           </div>
         </div>
-        <select id="syncIssueSel"><option value="">选择工单会话…</option></select>
-        <button id="refreshSessionsBtn">刷新会话</button>
-        <label class="chk" title="显示没有关联 Multica 工单的会话"><input type="checkbox" id="sessionIncludeRaw"> 包含非桥接导出</label>
-        <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
+        <div class="sync-actions">
+          <select id="syncIssueSel"><option value="">选择工单会话…</option></select>
+          <button id="refreshSessionsBtn">刷新会话</button>
+          <label class="chk" title="显示没有关联 Multica 工单的会话"><input type="checkbox" id="sessionIncludeRaw"> 包含非桥接导出</label>
+          <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
+        </div>
       </div>
       <div class="hint">在 IDEA 的 CC GUI 里续聊后，把<b>新增</b>的对话以评论形式发回 Multica issue：自动跳过从 Multica 导入的历史内容，重复同步不会重复发。会话文件按时间倒序列出，issue 一般自动识别；没自动识别时手动选一下。</div>
+      <div id="syncEmpty" class="sync-empty" hidden>
+        <div>👈 选择左侧的 CC GUI 会话文件，再选工单会话，即可把续聊内容同步回 Multica</div>
+      </div>
       <div id="syncOut"></div>
     </div>
   </div>
@@ -423,6 +446,7 @@
       </div>
     </div>
   </div>
+  <div class="foot">Multica Claude 会话桥 · 纯本地运行，数据不出本机</div>
 </div>
 
 <script>
@@ -985,6 +1009,7 @@
       if (!res.ok || !res.data || !res.data.sessions) return;
       state.sessions = res.data.sessions;
       renderSessionOptions("");
+      updateSyncBtn();
     });
   }
 
@@ -1005,7 +1030,9 @@
   }
 
   function updateSyncBtn() {
-    $("syncBackBtn").disabled = !state.sessionPath || !$("syncIssueSel").value;
+    var ready = !!state.sessionPath && !!$("syncIssueSel").value;
+    $("syncBackBtn").disabled = !ready;
+    $("syncEmpty").hidden = ready;
   }
 
   function openSessionDd() {
