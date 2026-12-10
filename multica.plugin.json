@@ -14,7 +14,7 @@
           "label": "项目路径（IDEA 打开的工程目录）",
           "description": "导出的 Claude Code 会话挂在这个真实路径下；IDEA 里打开该工程即可看到会话列表。",
           "required": true,
-          "placeholder": "D:\\dev-your-project\\Multica"
+          "placeholder": "C:\\dev\\your-project"
         }
       ]
     },

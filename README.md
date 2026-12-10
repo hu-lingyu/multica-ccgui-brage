@@ -2,7 +2,7 @@
 
 把 Multica 上的 agent 运行导出为 Claude Code 会话：**不用重跑、不用重新注入上下文**，IDEA 的 Claude Code 插件里带着完整对话续聊。
 
-**不想开服务器插件？** companion 本身就是一个纯本地面板（无需任何服务器改动）：
+**不想开服务器插件？** companion 本身就是一个纯本地面板（无任何服务器改动）：
 
 ```
 python companion.py serve
@@ -10,7 +10,7 @@ python companion.py serve
 #   选 issue → 选运行 → 浏览消息 → 导出（项目路径自动记忆）
 ```
 
-走的是和插件模式完全一样的转换链路（CLI 读数据 → 生成 JSONL → `~/.claude/projects/<项目路径>/` → IDEA 续聊），只是入口从 Multica 页面换成了本机网页。
+走的和插件模式完全相同的转换链路（CLI 读数据 → 生成 JSONL → `~/.claude/projects/<项目路径>/` → IDEA 续聊），只是入口从 Multica 页面换成了本机网页。
 
 ```
 Multica issue 页（浏览器/桌面端）
@@ -29,12 +29,16 @@ Multica issue 页（浏览器/桌面端）
 | `multica.plugin.json` | 插件清单（issue_panel surface，scopes: issues:read + net:127.0.0.1） |
 | `ui/main.js` | 面板界面：列运行、浏览消息、导出按钮 |
 | `companion.py` | 本机 companion 服务：读 CLI 数据 + 生成 JSONL（HTTPS，127.0.0.1:8787） |
+| `dashboard.html` | 纯本地面板（浏览器打开即用，无需插件系统） |
+| `bridge/multica-claude-bridge.py` | 命令行桥接脚本（单 run 导出） |
 | `bundle.zip` | 发布用插件包（zip，含清单 + ui/main.js） |
 | `validate.py` | 清单/包约束校验（镜像 server/pkg/plugincontract 规则） |
+| `test_merge_syncback.py` | 回写合并粒度 + 附件提取的离线回归测试 |
+| `DEPLOY.md` | 部署文档（同事上手用） |
 
 ## 安装
 
-### 方案一：纯本地（推荐，不动服务器）
+### 方案一：纯本地面板（推荐，不动服务器）
 
 ```
 python companion.py serve
@@ -48,35 +52,43 @@ python companion.py serve
    ```
    python companion.py init
    ```
-   生成自签证书并装入当前用户受信根存储（无需管理员权限）。
+   生成自签证书并安装到当前用户 Root 存储（面板 HTTPS 用；纯本地面板不需要）
 
-2. **启动 companion**（保持运行；可做成开机自启）：
+2. **启动服务**（保持常驻）：
    ```
    python companion.py serve
    ```
-   默认 `https://127.0.0.1:8787`。
 
-3. **安装插件**：Multica 工作区 → 插件 → 上传 `bundle.zip`（或指向本目录的本地开发通道），授权 scopes（issues:read、net:127.0.0.1），启用。插件配置里填「项目路径」= IDEA 打开的工程目录（如 `D:\dev-your-project\Multica`）。
+3. **安装插件**：Multica 工作区 → 插件 → 上传 `bundle.zip`（或指向本目录的本地开发通道），授权 scopes（issues:read、net:127.0.0.1），启用。插件配置里填「项目路径」= IDEA 打开的工程目录（如 `C:\dev\your-project`）。
 
-之后任何 issue 页面右侧就会出现「Claude 会话」面板。
+## 会话回写（续聊内容发回 Multica）
 
-## 服务器要求
+面板「会话回写」tab：把 IDEA 里续聊产生的新消息以评论形式发回原 issue。
 
-插件 surface 需要服务端构建开启插件系统（`plugins_v1`）并配置：
-- `MULTICA_PLUGIN_SURFACE_ORIGIN` — surface 专用内容源（必须与 app/API origin 不同）
-- `MULTICA_PLUGIN_SECRET_KEY` — launch token 加密密钥
+- 自动跳过从 Multica 导入的历史内容，重复同步不会重复发（按文本去重 + 同步水位）
+- 脚手架消息过滤（`No response requested.`、中断标记、技能目录行）与过程性发言过滤
+- 评论粒度可选：每条消息，或按轮次合并（提问 + 智能体回复合成一条）
+- 消息里引用的本地文件（`@路径`、`![](路径)`、`[](路径)`）会作为评论附件上传
+- 智能体的发言带【智能体名】署名（评论作者固定为当前登录账号，CLI 无代发参数）
 
-如果你的 Multica 构建没开插件系统：退回用之前的独立脚本 `D:\dev-your-project\multica-claude-bridge\multica-claude-bridge.py`（同一转换逻辑，命令行版）。
+## 开发
 
-## 已验证
+```bash
+python validate.py          # 插件清单/包校验
+python test_merge_syncback.py   # 回写合并 + 附件离线测试
+python -m py_compile companion.py
+```
 
-- companion `/health` 200；`/api/runs` 返回 issue 的 5 个运行；`/api/messages` 返回 173 条（72 tool_use / 72 tool_result 全配对）；`/api/export` 生成 174 行 JSONL 落盘 `~/.claude/projects/D--AI-WorkSpace-Multica/`，与 Claude Code 原生格式一致（parentUuid 链完整、uuid5 确定性 session id）。
-- `validate.py` 通过：清单 scopes/surfaces/config 合法，zip 包 4441 字节无越界条目。
+- 修改 `ui/main.js` / `multica.plugin.json` 后重新生成 `bundle.zip`（内容 = 清单 + ui/main.js）
+- companion 服务改动后重启 `python companion.py serve` 生效
+- 运行时状态（`companion.json`、`summary-cache.json`、`export-history.json`、`syncback-history.json`）是本机数据，已 gitignore，不会发布
 
-## 安全性
+## 常见问题
 
-- companion 只监听 127.0.0.1，CORS 全开但仅限本机访问；无任何鉴权（本机单用户场景）。
-- manifest 只申请 `issues:read`（浏览运行所需）+ `net:127.0.0.1`（仅允许连本机 companion），不碰写权限、不碰外网。
-- 导出文件是普通 Claude Code 会话文件，IDEA 里像本地会话一样使用。
-# multica-ccgui-brage
-> �����衢��������������Ų�� [DEPLOY.md](DEPLOY.md)��
+- **会话文件在哪**：`~/.claude/projects/<编码后的项目路径>/<session>.jsonl`，编码规则与 Claude Code 原生一致（逐字符替换分隔符）
+- **IDEA 里看不到会话**：确认 IDEA 打开的项目路径 == 导出时的项目路径（Claude Code 按 cwd 索引会话）
+- **多 profile / 多 workspace**：companion 自动检测；检测失败时面板会提示手动选择
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。

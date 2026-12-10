@@ -1,6 +1,20 @@
-cert/
+# Local runtime state — machine-specific, never published
 companion.json
 summary-cache.json
+export-history.json
+syncback-history.json
+stderr.log
+stdout.log
+
+# Python
 __pycache__/
-*.log
+*.pyc
+
+# Local TLS certs (companion.py init generates them)
+cert/
+
+# Editor / OS
+.idea/
 .measure/
+*.log
+.DS_Store

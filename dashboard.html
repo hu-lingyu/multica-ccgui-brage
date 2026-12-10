@@ -419,11 +419,15 @@
         </div>
         <div class="sync-actions">
           <select id="syncIssueSel"><option value="">选择工单会话…</option></select>
+          <select id="syncGranularity" title="评论粒度">
+            <option value="0">每条消息</option>
+            <option value="1">按轮次合并</option>
+          </select>
           <button id="refreshSessionsBtn">刷新会话</button>
           <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
         </div>
       </div>
-      <div class="hint">在 IDEA 的 CC GUI 里续聊后，把<b>新增</b>的对话以评论形式发回 Multica issue：自动跳过从 Multica 导入的历史内容，重复同步不会重复发。会话文件按时间倒序列出，issue 一般自动识别；没自动识别时手动选一下。</div>
+      <div class="hint">在 IDEA 的 CC GUI 里续聊后，把<b>新增</b>的对话以评论形式发回 Multica issue：自动跳过从 Multica 导入的历史内容，重复同步不会重复发；智能体的发言会带上【智能体名】署名（评论作者固定为当前账号）。按轮次合并会把「你的提问 + 智能体的回复」合成一条评论；消息里引用的本地文件会作为评论附件上传。会话文件按时间倒序列出，issue 一般自动识别；没自动识别时手动选一下。</div>
       <div id="syncEmpty" class="sync-empty" hidden>
         <div>👈 选择左侧的 CC GUI 会话文件，再选工单会话，即可把续聊内容同步回 Multica</div>
       </div>
@@ -1093,25 +1097,27 @@
     var path = state.sessionPath;
     var issueId = $("syncIssueSel").value;
     if (!path || !issueId) return;
+    var merge = $("syncGranularity").value === "1";
     var btn = this;
     var old = btn.textContent;
     btn.disabled = true; btn.textContent = "同步中…";
     jfetch("/api/syncback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_file: path, issue_id: issueId })
+      body: JSON.stringify({ session_file: path, issue_id: issueId, merge: merge })
     }).then(function (res) {
       btn.disabled = false; btn.textContent = old;
       var out = $("syncOut");
       if (res.ok && res.data && res.data.ok) {
         if (res.data.posted > 0) {
           out.className = "export-out ok";
-          out.innerHTML = "<b>已同步 " + res.data.posted + " 条消息到 Multica 评论</b>" +
+          out.innerHTML = "<b>已同步 " + res.data.posted + (merge ? " 条评论（按轮次合并）" : " 条消息") +
+            "到 Multica 评论</b>" +
             (res.data.comment_id ? '<code></code>' : "");
           if (res.data.comment_id) out.querySelector("code").textContent = res.data.comment_id;
         } else {
           out.className = "export-out";
-          out.innerHTML = "<b>没有新消息</b>，全部同步过";
+          out.innerHTML = "<b>没有新内容</b>，全部同步过";
         }
       } else {
         out.className = "export-out err";

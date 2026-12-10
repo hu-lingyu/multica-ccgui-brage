@@ -19,7 +19,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-PLUGIN_DIR = Path(r"D:\dev-your-project\multica-claude-bridge-plugin")
+PLUGIN_DIR = Path(__file__).resolve().parent
 
 KEY_SEGMENT = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 NAME_PATTERN = re.compile(r"^.{1,128}$")
@@ -69,7 +69,7 @@ for f in contrib.get("config", {}).get("fields", []):
     check(f.get("type") in CONFIG_TYPES, f"config field type invalid: {f.get('type')!r}")
 
 # Bundle: zip exactly as it will be published.
-BUNDLE = Path(r"D:\dev-your-project\multica-claude-bridge-plugin\bundle.zip")
+BUNDLE = PLUGIN_DIR / "bundle.zip"
 with zipfile.ZipFile(BUNDLE) as zf:
     names = zf.namelist()
     check(len(zf.infolist()) <= 512, "bundle must not exceed 512 entries")

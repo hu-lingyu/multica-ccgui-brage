@@ -45,7 +45,7 @@ multica workspace list --output json
 ## 3. 安装步骤（Windows）
 
 ```bat
-git clone https://github.com/your-github-user/multica-ccgui-brage.git
+git clone https://github.com/<you>/multica-ccgui-brage.git
 cd multica-ccgui-brage
 
 rem 1) 生成自签证书并信任（仅浏览器插件 surface / HTTPS 需要；纯本地面板可跳过）

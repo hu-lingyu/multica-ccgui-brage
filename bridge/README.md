@@ -16,12 +16,12 @@
 | Multica CLI | 自动检测：Desktop 内置副本 `%LOCALAPPDATA%\Programs\@multicadesktop\resources\app.asar.unpacked\resources\bin\multica.exe`，或在 PATH 中 |
 | Claude Code CLI | 已安装（`C:\Users\<你>\.local\bin\claude.exe`），IDEA 的 Claude Code 插件依赖它 |
 
-脚本位置：`D:\dev-your-project\multica-claude-bridge\multica-claude-bridge.py`
+脚本位置：`bridge/multica-claude-bridge.py`（本仓库内）
 
 ## 基本用法
 
 ```powershell
-python D:\dev-your-project\multica-claude-bridge\multica-claude-bridge.py <run-id> --cwd <IDE 里的项目路径>
+python bridge/multica-claude-bridge.py <run-id> --cwd <IDE 里的项目路径>
 ```
 
 两个参数：
@@ -32,7 +32,7 @@ python D:\dev-your-project\multica-claude-bridge\multica-claude-bridge.py <run-i
 示例：
 
 ```powershell
-python D:\dev-your-project\multica-claude-bridge\multica-claude-bridge.py 01a2599a-8222-79a0-8edd-6df2ea2e967d --cwd D:\dev-your-project\notepad-plus-plus
+python bridge/multica-claude-bridge.py 01a2599a-8222-79a0-8edd-6df2ea2e967d --cwd C:\dev\your-project
 ```
 
 ## 按 issue 定位 run
@@ -40,7 +40,7 @@ python D:\dev-your-project\multica-claude-bridge\multica-claude-bridge.py 01a259
 不想翻 run id 时，用 issue key + 短 run id：
 
 ```powershell
-python D:\dev-your-project\multica-claude-bridge\multica-claude-bridge.py --issue ISSUE-123 --run 01a2599a --cwd D:\dev-your-project\notepad-plus-plus
+python bridge/multica-claude-bridge.py --issue ISSUE-123 --run 01a2599a --cwd C:\dev\your-project
 ```
 
 `--issue` 同时用于 scope 短 run id 的解析（CLI 只在该 issue 的 runs 里查前缀）。
@@ -60,7 +60,7 @@ multica issue runs <issue-id-or-key> --output json
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | `<run-id>` | 二选一 | run id（全 UUID 或短前缀） |
-| `--issue` | 否 | issue id 或 key（如 `ISSUE-123`）；也可与 `--run` 搭配代替位置参数 |
+| `--issue` | 否 | issue id 或 key；也可与 `--run` 搭配代替位置参数 |
 | `--run` | 否 | 配合 `--issue` 使用时的 run id |
 | `--cwd` | 是 | 真实项目路径（IDE 里打开的那个） |
 | `--out` | 否 | 自定义输出 JSONL 路径；默认 `~/.claude/projects/<编码目录>/<session>.jsonl` |
@@ -80,9 +80,9 @@ multica issue runs <issue-id-or-key> --output json
 脚本成功时打印：
 
 ```
-wrote 104 messages -> C:\Users\Administrator\.claude\projects\D--AI-WorkSpace-notepad-plus-plus\<session>.jsonl
+wrote 104 messages -> C:\Users\<你>\.claude\projects\C--dev-your-project\<session>.jsonl
 session id: 82f9f21a-7cb2-5af7-9d22-e78f6f66dd73
-to resume: cd /d D:\dev-your-project\notepad-plus-plus && claude --resume 82f9f21a-7cb2-5af7-9d22-e78f6f66dd73
+to resume: cd /d C:\dev\your-project && claude --resume 82f9f21a-7cb2-5af7-9d22-e78f6f66dd73
 ```
 
 - **会话 id 由 run id 确定性派生**：同一个 run 重复导出会**覆盖同一文件**——正在跑的 run 可以随时重跑同步最新进度
@@ -97,7 +97,7 @@ to resume: cd /d D:\dev-your-project\notepad-plus-plus && claude --resume 82f9f2
 命令行等价操作：
 
 ```powershell
-cd /d D:\dev-your-project\notepad-plus-plus
+cd /d C:\dev\your-project
 claude --resume <session-id>
 ```
 
@@ -127,6 +127,6 @@ multica issue comment add <issue-id> --body "已在 IDE 侧完成 X 改造：...
 
 ## 验证记录
 
-- 实测：ISSUE-123 的 run（103 条消息：46 tool_use / 46 tool_result / 11 text）→ 导出 104 行 JSONL，parentUuid 链 0 断裂，tool_use_id 全部配对
+- 实测：某 issue 的 run（103 条消息：46 tool_use / 46 tool_result / 11 text）→ 导出 104 行 JSONL，parentUuid 链 0 断裂，tool_use_id 全部配对
 - `claude --resume` 成功加载完整上下文并回复（端到端通过）
 - 注意 cwd 编码是**逐字符**替换（`D:\` → `D--`），与 Claude Code 原生行为一致；不要折叠连续分隔符

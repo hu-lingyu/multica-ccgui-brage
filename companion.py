@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -902,14 +902,98 @@ def find_import_boundary(session_path: str) -> str | None:
     return last
 
 
-def sync_back(issue_id: str, session_path: str) -> dict:
+def session_agent_label(session_path: str) -> str | None:
+    """Which agent's voice a CC GUI session carries: the seed header records
+    '[Multica agent <name>] 平台初始指令', export history records the pinned
+    agent. Used to attribute assistant turns back to the agent instead of
+    posting every message as the current user."""
+    try:
+        for line in Path(session_path).read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.search(r"\[Multica agent ([^\]]+)\]", line)
+            if m:
+                return m.group(1).strip() or None
+    except OSError:
+        pass
+    try:
+        entries = json.loads((HERE / "export-history.json").read_text(encoding="utf-8"))
+        for e in reversed(entries if isinstance(entries, list) else []):
+            if e.get("session_file") == session_path and e.get("agent") and e.get("agent") != "自动":
+                return str(e["agent"])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _norm_comment_text(c: dict) -> str:
+    """Comment text without the agent-name header, whitespace-collapsed —
+    the comparison key for dedup against already-posted comments."""
+    content = c.get("content") or c.get("body") or ""
+    if isinstance(content, dict):
+        content = content.get("text") or str(content)
+    text = re.sub(r"^【[^】]*】\s*", "", str(content).strip())
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# CC GUI transcript scaffolding that is not conversation content.
+SCRUB_PATTERNS = [
+    re.compile(r"^No response requested\.?$"),
+    re.compile(r"^\[Request interrupted by user\]"),
+    re.compile(r"^Base directory for this skill:"),
+]
+
+# Assistant turns that only narrate the agent's own workflow ("I'll go read X
+# first", "specs landed, entering TDD", "red confirmed, writing green") carry
+# no findings for the thread. Only short, heading-free turns are dropped —
+# substantive answers (## sections, tables, deliverable lists) always stay.
+PROCESS_MARKERS = ("我先", "已落盘", "进入 TDD", "先写红灯", "现在写", "红灯确认",
+                   "绿灯", "🟢", "跑测试", "方案已经成形", "现在把", "我来补")
+
+
+def is_process_only(text: str) -> bool:
+    return ("##" not in text and len(text) < 120
+            and any(mk in text for mk in PROCESS_MARKERS))
+
+
+ATTACH_MAX = 5          # attachments per comment
+ATTACH_MAX_BYTES = 20 * 1024 * 1024
+
+FILE_REF_PATTERNS = [
+    re.compile(r"@((?:[A-Za-z]:[\\/]|[\\/])[^\s#\]\)]+)"),  # @D:/proj/.../file.sql#L256
+    re.compile(r"!\[[^\]]*\]\(([^)]+)\)"),                   # ![shot](./a.png)
+    re.compile(r"\[[^\]]*\]\(([^)]+)\)"),                    # [label](path), incl. Claude's []()
+]
+
+
+def extract_attachments(text: str) -> list[str]:
+    """Local file references in a message worth uploading with the comment.
+    Only refs that resolve to a file on this machine are kept."""
+    refs: list[str] = []
+    for pat in FILE_REF_PATTERNS:
+        for m in pat.finditer(text):
+            path = m.group(1).strip().strip("\"'")
+            path = path.split("#")[0].split("?")[0]
+            if path.startswith("./") or path.startswith(".\\"):
+                continue  # relative refs lack cwd context here
+            p = Path(path)
+            if p.is_file() and p.stat().st_size <= ATTACH_MAX_BYTES:
+                refs.append(str(p.resolve()))
+    seen: list[str] = []
+    for r in refs:
+        if r not in seen:
+            seen.append(r)
+    return seen[:ATTACH_MAX]
+
+
+def sync_back(issue_id: str, session_path: str, merge: bool = False) -> dict:
     """Post the CC GUI conversation back to the Multica issue as one comment
-    per message, so the thread reads like a normal Multica conversation.
-    Only content created after the imported history is carried: the export
-    boundary first, then the last synced watermark, then the last imported
-    comment as a heuristic. Messages that came FROM Multica never go back.
-    The watermark advances per posted message, so a re-sync resumes at the
-    first unsynced turn after a partial failure."""
+    per message (or one comment per user turn when merge=True), so the
+    thread reads like a normal Multica conversation. Only content created
+    after the imported history is carried: the export boundary first, then
+    the last synced watermark, then the last imported comment as a heuristic.
+    Messages that came FROM Multica never go back. The watermark advances
+    per posted message, so a re-sync resumes at the first unsynced turn
+    after a partial failure. Local file references are uploaded as comment
+    attachments so artifacts produced in the IDE travel back too."""
     entry = sync_watermark(issue_id)
     after = entry.get("last_uuid") if entry and entry.get("session") == session_path else None
     if after is None:
@@ -924,23 +1008,82 @@ def sync_back(issue_id: str, session_path: str) -> dict:
     cli = detect_cli()
     profile = detect_profile(None)
     workspace = detect_workspace(cli, profile)
+    agent_label = session_agent_label(session_path)
+    # A continued CC GUI session can re-cover content already on the issue
+    # (e.g. an earlier syncback from a different session file); posting it
+    # again doubles the thread. Skip messages already present.
+    existing = set()
+    try:
+        for c in fetch_comments(cli, profile, workspace, issue_id):
+            existing.add(_norm_comment_text(c))
+    except Exception:
+        pass
+    # Grouping: merge mode packs each user turn + the agent replies that
+    # answer it into one comment; per-message mode keeps one comment each.
+    groups: list[list[dict]] = []
+    for m in messages:
+        if not merge:
+            groups.append([m])          # one comment per message
+        elif m["role"] == "user":
+            groups.append([m])          # new turn: user + its replies
+        elif groups:
+            groups[-1].append(m)
+        else:
+            groups.append([m])
     posted = 0
     last_id = None
     try:
-        for m in messages:
+        for group in groups:
+            parts: list[tuple[str, str]] = []  # (speaker label, text)
+            attachments: list[str] = []
+            for m in group:
+                text = m["text"].strip()
+                if any(p.search(text) for p in SCRUB_PATTERNS):
+                    continue  # transcript scaffolding, not conversation
+                if m["role"] == "assistant" and is_process_only(text):
+                    continue  # workflow narration, no findings for the thread
+                # The CLI posts as the current user; assistant turns are the
+                # exported agent's voice — attribute them in-text so the
+                # thread doesn't read as if the user wrote the agent's
+                # replies. (After the filters above, so scrub patterns see
+                # the raw text.)
+                label = ""
+                if m["role"] == "assistant" and agent_label:
+                    if merge:
+                        label = f"**【{agent_label}】**"
+                    else:
+                        text = f"【{agent_label}】\n{text}"
+                norm = _norm_comment_text({"content": text})
+                if norm in existing:
+                    continue  # already on the issue; posting would duplicate it
+                existing.add(norm)
+                parts.append((label, text))
+                attachments.extend(extract_attachments(m["text"]))
+            if not parts:
+                # nothing left to post from this group; still mark the
+                # consumed messages so a re-sync doesn't retry them
+                for m in group:
+                    set_sync_watermark(issue_id, session_path, m["uuid"])
+                continue
+            body = "\n\n".join((f"{label}\n{t}" if label else t)
+                              for label, t in parts)
             tmp = Path(HERE) / f".sync-{uuid.uuid4().hex[:8]}.md"
-            tmp.write_text(m["text"].strip() + "\n", encoding="utf-8")
+            tmp.write_text(body + "\n", encoding="utf-8")
+            cmd = ["issue", "comment", "add", issue_id,
+                   "--content-file", str(tmp),
+                   "--allow-external-file", "--profile", profile,
+                   "--workspace-id", workspace, "--output", "json"]
+            for att in dict.fromkeys(attachments):
+                cmd += ["--attachment", att]
             try:
-                out = run_cli(cli, ["issue", "comment", "add", issue_id,
-                                    "--content-file", str(tmp),
-                                    "--allow-external-file", "--profile", profile,
-                                    "--workspace-id", workspace, "--output", "json"])
+                out = run_cli(cli, cmd)
                 data = json.loads(out)
             finally:
                 tmp.unlink(missing_ok=True)
             posted += 1
             last_id = data.get("id") if isinstance(data, dict) else None
-            set_sync_watermark(issue_id, session_path, m["uuid"])
+            for m in group:
+                set_sync_watermark(issue_id, session_path, m["uuid"])
     except RuntimeError as exc:
         return {"ok": False, "error": str(exc), "posted": posted}
     try:
@@ -1120,6 +1263,91 @@ def run_title(run: dict, cache: dict) -> str:
     return title
 
 
+WEEK_COLUMNS = 8
+RUN_STATS_TTL = 6 * 3600  # 秒；运行统计缓存有效期
+
+
+def _week_monday(value: str) -> str | None:
+    """ISO 周（周一）的起始日期；解析失败返回 None。"""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    monday = (dt.date() - timedelta(days=dt.date().weekday())).isoformat()
+    return monday
+
+
+def compute_run_stats() -> dict:
+    """按智能体 × ISO 周统计 Multica 运行次数（部门周统计用）。
+
+    遍历工作区全部 issue 的 runs，按 created_at 所在周分桶；结果缓存到
+    run-stats.json，TTL 由 RUN_STATS_TTL 控制，?refresh=1 强制重算。
+    只统计当前账号（profile 的 .desktop-user-id）名下的智能体，不管别人的。
+    """
+    cli = detect_cli()
+    profile = detect_profile(None)
+    workspace = detect_workspace(cli, profile)
+    agents = fetch_agents(cli, profile, workspace)
+    uid = current_user_id(profile)
+    if uid:
+        # 只统计当前账号名下的智能体，不管别人的
+        own_ids = {aid for aid, a in agents.items()
+                   if str(a.get("owner_id") or "") == str(uid)}
+    else:
+        own_ids = set(agents)  # 无法确定归属时退回全部
+    counts: dict[str, dict[str, int]] = {}  # agent_id -> week -> n
+    total = 0
+    for issue in fetch_issues(cli, profile, workspace):
+        try:
+            runs = fetch_runs(cli, profile, workspace, issue["id"])
+        except Exception:
+            continue
+        for run in runs:
+            agent_id = str(run.get("agent_id") or "")
+            if agent_id not in own_ids:
+                continue
+            week = _week_monday(str(run.get("created_at") or "")) or _week_monday(str(run.get("started_at") or ""))
+            if not week:
+                continue
+            bucket = counts.setdefault(agent_id, {})
+            bucket[week] = bucket.get(week, 0) + 1
+            total += 1
+
+    today = date.today()
+    monday = today - timedelta(days=today.weekday())
+    weeks = [(monday - timedelta(weeks=i)).isoformat() for i in range(WEEK_COLUMNS - 1, -1, -1)]
+    agent_rows = []
+    for agent_id, bucket in counts.items():
+        row = {"id": agent_id, "name": agents.get(agent_id, {}).get("name") or agent_id[:8],
+               "counts": {w: bucket.get(w, 0) for w in weeks}, "total": sum(bucket.values())}
+        agent_rows.append(row)
+    agent_rows.sort(key=lambda r: -r["total"])
+    return {"weeks": weeks, "agents": agent_rows, "total": total,
+            "computed_at": datetime.now(timezone.utc).isoformat()}
+
+
+def load_run_stats(force: bool = False) -> dict:
+    """读统计缓存；过期或缺失时重算。"""
+    path = Path.home() / ".claude" / "multica-bridge" / "run-stats.json"
+    if not force:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data.get("computed_at"):
+                age = (datetime.now(timezone.utc)
+                       - datetime.fromisoformat(data["computed_at"].replace("Z", "+00:00"))).total_seconds()
+                if 0 <= age < RUN_STATS_TTL:
+                    return data
+        except (OSError, ValueError):
+            pass
+    data = compute_run_stats()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return data
+
+
 # ---- HTTPS server ----
 
 class Handler(BaseHTTPRequestHandler):
@@ -1192,6 +1420,10 @@ class Handler(BaseHTTPRequestHandler):
                     if mine is None or str(a.get("owner_id") or "") == mine
                 }
                 self._json(200, {"agents": [{"id": str(a.get("id") or ""), "name": str(a.get("name") or "")} for a in agents.values()]})
+                return
+            if parsed.path == "/api/run-stats":
+                force = (params.get("refresh") or [""])[0] in ("1", "true", "yes")
+                self._json(200, load_run_stats(force=force))
                 return
             if parsed.path == "/api/runs":
                 issue_id = (params.get("issue_id") or [""])[0]
@@ -1431,7 +1663,7 @@ class Handler(BaseHTTPRequestHandler):
         if not issue_id:
             self._json(400, {"error": "issue_id required"})
             return
-        result = sync_back(issue_id, session_file)
+        result = sync_back(issue_id, session_file, merge=bool(body.get("merge")))
         self._json(200, result)
 
 
