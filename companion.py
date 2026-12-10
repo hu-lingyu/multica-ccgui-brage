@@ -965,7 +965,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": f"未找到智能体：{override_name}"})
                 return
             add_agent_block(matched)
+        # Leader agents' analysis runs may sit among the exported runs; their
+        # instructions are the leader's role/rules, not this user's — skip them
+        # when an override is pinned so only the chosen agent's instructions
+        # open the session. Their analysis output is already in the transcript.
         for run in runs:
+            if override_name:
+                break
             agent = agents.get(str(run.get("agent_id") or ""))
             if not agent:
                 continue
