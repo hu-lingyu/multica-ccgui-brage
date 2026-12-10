@@ -118,6 +118,10 @@
   .run.sel { border-color: var(--accent); background: var(--accent-soft); }
   .hist-row { cursor: default; }
   .hist-row:hover { transform: none; }
+  #historyList { display: flex; flex-direction: column; gap: 8px; }
+  .hist-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .hist-toolbar .search { max-width: 320px; }
+  button.ghost { padding: 7px 12px; font-size: 13px; font-weight: 500; }
   .run .pick { flex: none; width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
   .run .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
   .run.running .dot { background: var(--green); animation: pulse 1.6s ease-out infinite; }
@@ -361,8 +365,8 @@
       <button class="el-pager-btn" id="pathNext" title="下一页" aria-label="下一页">›</button>
       <label class="el-pager-jumper">跳至 <input id="pathJump" type="number" min="1"> 页</label>
       <select id="pathPageSize" class="el-pager-size">
-        <option value="5">5 条/页</option>
-        <option value="10" selected>10 条/页</option>
+        <option value="5" selected>5 条/页</option>
+        <option value="10">10 条/页</option>
         <option value="20">20 条/页</option>
         <option value="50">50 条/页</option>
       </select>
@@ -387,12 +391,27 @@
 
   <div class="tabpanel" id="panel-history" hidden>
     <div class="card">
-      <div class="row">
-        <button id="refreshHistoryBtn">刷新历史</button>
-        <button id="clearHistoryBtn">清空历史</button>
-        <span class="hint grow" id="historyCount"></span>
+      <div class="hist-toolbar">
+        <div class="search grow">
+          <input id="historySearch" placeholder="搜索工单、智能体或路径">
+          <button type="button" class="issue-clear" id="historyClear" hidden title="清空搜索">✕</button>
+        </div>
+        <button id="refreshHistoryBtn" class="ghost">刷新</button>
+        <button id="clearHistoryBtn" class="ghost">清空</button>
       </div>
       <div id="historyList"><div class="empty">暂无导出记录</div></div>
+      <div class="el-pager" id="historyPager" hidden>
+        <button class="el-pager-btn" id="historyPrev" title="上一页" aria-label="上一页">‹</button>
+        <ul class="el-pager-numbers" id="historyNumbers"></ul>
+        <button class="el-pager-btn" id="historyNext" title="下一页" aria-label="下一页">›</button>
+        <label class="el-pager-jumper">跳至 <input id="historyJump" type="number" min="1"> 页</label>
+        <select id="historyPageSize" class="el-pager-size">
+          <option value="5" selected>5 条/页</option>
+          <option value="10">10 条/页</option>
+          <option value="20">20 条/页</option>
+          <option value="50">50 条/页</option>
+        </select>
+      </div>
     </div>
   </div>
 </div>
@@ -401,8 +420,8 @@
   var state = { runs: [], selected: null, counts: {}, issues: [], issueId: null,
     mergeSel: null,
     msgs: [], page: 1, pageSize: 3, runPage: 1, runPageSize: 3,
-    savedPage: 1, savedPageSize: 10, savedQuery: "", savedPages: 1,
-    history: [] };
+    savedPage: 1, savedPageSize: 5, savedQuery: "", savedPages: 1,
+    history: [], histPage: 1, histPageSize: 5, histQuery: "" };
 
   function $(id) { return document.getElementById(id); }
 
@@ -997,19 +1016,37 @@
     return row;
   }
 
+  function filteredHistory() {
+    var f = (state.histQuery || "").trim().toLowerCase();
+    if (!f) return state.history.slice();
+    return state.history.filter(function (e) {
+      return ((e.identifier || "") + " " + (e.title || "") + " " + (e.agent || "") +
+        " " + (e.cwd || "") + " " + (e.session_file || "")).toLowerCase().indexOf(f) !== -1;
+    });
+  }
+
   function renderHistory() {
     var box = $("historyList");
+    var items = filteredHistory();
+    var pages = Math.max(1, Math.ceil(items.length / state.histPageSize));
+    if (state.histPage > pages) state.histPage = pages;
     box.innerHTML = "";
-    var items = state.history;
-    $("historyCount").textContent = items.length ? ("共 " + items.length + " 条，新记录在前") : "";
-    if (!items.length) {
-      var empty = document.createElement("div");
-      empty.className = "empty";
-      empty.textContent = "暂无导出记录";
-      box.appendChild(empty);
+    $("historyPager").hidden = true;
+    if (!state.history.length) {
+      box.innerHTML = '<div class="empty">暂无导出记录</div>';
       return;
     }
-    items.slice().reverse().forEach(function (e) { box.appendChild(historyRow(e)); });
+    if (!items.length) {
+      box.innerHTML = '<div class="empty">没有匹配「' + escapeHtml(state.histQuery) + '」的记录</div>';
+      return;
+    }
+    items.slice().reverse().slice((state.histPage - 1) * state.histPageSize, state.histPage * state.histPageSize)
+      .forEach(function (e) { box.appendChild(historyRow(e)); });
+    fillPagerNumbers("historyNumbers", state.histPage, pages,
+      function (p) { state.histPage = p; renderHistory(); });
+    $("historyPrev").disabled = state.histPage <= 1;
+    $("historyNext").disabled = state.histPage >= pages;
+    $("historyPager").hidden = pages <= 1;
   }
 
   function loadHistory() {
@@ -1035,6 +1072,33 @@
   });
   $("refreshSessionsBtn").onclick = loadSessions;
   $("refreshHistoryBtn").onclick = loadHistory;
+  $("historySearch").oninput = function () {
+    state.histQuery = this.value; state.histPage = 1;
+    $("historyClear").hidden = !this.value;
+    renderHistory();
+  };
+  $("historyClear").onclick = function () {
+    $("historySearch").value = "";
+    state.histQuery = ""; state.histPage = 1;
+    $("historyClear").hidden = true;
+    renderHistory();
+    $("historySearch").focus();
+  };
+  $("historyPrev").onclick = function () { if (state.histPage > 1) { state.histPage--; renderHistory(); } };
+  $("historyNext").onclick = function () {
+    var pages = Math.max(1, Math.ceil(filteredHistory().length / state.histPageSize));
+    if (state.histPage < pages) { state.histPage++; renderHistory(); }
+  };
+  $("historyPageSize").onchange = function () {
+    state.histPageSize = parseInt(this.value, 10); state.histPage = 1; renderHistory();
+  };
+  $("historyJump").onchange = function () {
+    var n = parseInt(this.value, 10);
+    if (!n) { this.value = state.histPage; return; }
+    n = Math.min(Math.max(1, n), Math.max(1, Math.ceil(filteredHistory().length / state.histPageSize)));
+    state.histPage = n;
+    renderHistory();
+  };
   $("clearHistoryBtn").onclick = function () {
     if (!state.history.length) return;
     if (!confirm("确定清空导出历史？")) return;
