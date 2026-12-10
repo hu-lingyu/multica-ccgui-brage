@@ -752,7 +752,6 @@
     jfetch("/api/agents").then(function (res) {
       if (!res.ok || !res.data || !res.data.agents) return;
       var sel = $("agentSel");
-      var keep = sel.value;
       sel.innerHTML = '<option value="">智能体：自动</option>';
       res.data.agents.forEach(function (a) {
         var opt = document.createElement("option");
@@ -760,9 +759,14 @@
         opt.textContent = a.name;
         sel.appendChild(opt);
       });
-      sel.value = keep && res.data.agents.some(function (a) { return a.name === keep; }) ? keep : "";
+      // Remember the last chosen agent across refreshes.
+      var saved = localStorage.getItem("ccgui.agent");
+      sel.value = saved && res.data.agents.some(function (a) { return a.name === saved; }) ? saved : "";
     });
   }
+  $("agentSel").onchange = function () {
+    localStorage.setItem("ccgui.agent", this.value);
+  };
 
   function exportRun(runOverride) {
     var run = runOverride || state.selected;
