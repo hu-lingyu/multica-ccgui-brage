@@ -851,12 +851,6 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
     return out
 
 
-def compose_comment(messages: list[dict]) -> str:
-    """Original conversation form: plain turns, no added headings."""
-    parts = [m["text"].strip() for m in messages if m["text"].strip()]
-    return "\n\n".join(parts) + "\n"
-
-
 def sync_watermark(issue_id: str) -> dict | None:
     entry = load_state().get("sync_watermarks", {}).get(issue_id)
     if not entry or not Path(entry.get("session") or "").is_file():
@@ -892,10 +886,13 @@ def find_import_boundary(session_path: str) -> str | None:
 
 
 def sync_back(issue_id: str, session_path: str) -> dict:
-    """Post the CC GUI conversation back to the Multica issue as one comment.
+    """Post the CC GUI conversation back to the Multica issue as one comment
+    per message, so the thread reads like a normal Multica conversation.
     Only content created after the imported history is carried: the export
     boundary first, then the last synced watermark, then the last imported
-    comment as a heuristic. Messages that came FROM Multica never go back."""
+    comment as a heuristic. Messages that came FROM Multica never go back.
+    The watermark advances per posted message, so a re-sync resumes at the
+    first unsynced turn after a partial failure."""
     entry = sync_watermark(issue_id)
     after = entry.get("last_uuid") if entry and entry.get("session") == session_path else None
     if after is None:
@@ -907,22 +904,29 @@ def sync_back(issue_id: str, session_path: str) -> dict:
     if not messages:
         return {"ok": True, "comment_id": None, "posted": 0,
                 "message": "没有新消息可同步（已全部同步过）"}
-    content = compose_comment(messages, issue)
-    tmp = Path(HERE) / f".sync-{uuid.uuid4().hex[:8]}.md"
-    tmp.write_text(content, encoding="utf-8")
+    cli = detect_cli()
+    profile = detect_profile(None)
+    workspace = detect_workspace(cli, profile)
+    posted = 0
+    last_id = None
     try:
-        cli = detect_cli()
-        profile = detect_profile(None)
-        workspace = detect_workspace(cli, profile)
-        out = run_cli(cli, ["issue", "comment", "add", issue_id, "--content-file", str(tmp),
-                            "--allow-external-file", "--profile", profile,
-                            "--workspace-id", workspace, "--output", "json"])
-        data = json.loads(out)
-    finally:
-        tmp.unlink(missing_ok=True)
-    comment_id = data.get("id") if isinstance(data, dict) else None
-    set_sync_watermark(issue_id, session_path, messages[-1]["uuid"])
-    return {"ok": True, "comment_id": comment_id, "posted": len(messages)}
+        for m in messages:
+            tmp = Path(HERE) / f".sync-{uuid.uuid4().hex[:8]}.md"
+            tmp.write_text(m["text"].strip() + "\n", encoding="utf-8")
+            try:
+                out = run_cli(cli, ["issue", "comment", "add", issue_id,
+                                    "--content-file", str(tmp),
+                                    "--allow-external-file", "--profile", profile,
+                                    "--workspace-id", workspace, "--output", "json"])
+                data = json.loads(out)
+            finally:
+                tmp.unlink(missing_ok=True)
+            posted += 1
+            last_id = data.get("id") if isinstance(data, dict) else None
+            set_sync_watermark(issue_id, session_path, m["uuid"])
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc), "posted": posted}
+    return {"ok": True, "comment_id": last_id, "posted": posted}
 
 
 def fetch_issue(cli: str, profile: str, workspace: str, hint: str | None) -> dict | None:
