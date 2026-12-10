@@ -828,6 +828,11 @@ class Handler(BaseHTTPRequestHandler):
                 profile = detect_profile(None)
                 workspace = detect_workspace(cli, profile)
                 agents = fetch_agents(cli, profile, workspace)
+                mine = current_user_id(profile)
+                agents = {
+                    aid: a for aid, a in agents.items()
+                    if mine is None or str(a.get("owner_id") or "") == mine
+                }
                 self._json(200, {"agents": [{"id": str(a.get("id") or ""), "name": str(a.get("name") or "")} for a in agents.values()]})
                 return
             if parsed.path == "/api/runs":
@@ -953,12 +958,15 @@ class Handler(BaseHTTPRequestHandler):
             blocks.append(f"[Multica agent {agent.get('name') or 'agent'}] 平台初始指令：\n{text}")
 
         # Explicit agent override: its instructions are always carried,
-        # regardless of which agent executed the runs.
+        # regardless of which agent executed the runs. Only this user's own
+        # agents are selectable, so the dropdown cannot pin someone else's.
         override_name = str(body.get("agent_name") or "").strip()
         if override_name:
+            mine = current_user_id(profile)
             matched = next(
                 (a for a in agents.values()
-                 if str(a.get("name") or "").strip().lower() == override_name.lower()),
+                 if str(a.get("owner_id") or "") == (mine or "")
+                 and str(a.get("name") or "").strip().lower() == override_name.lower()),
                 None,
             )
             if not matched:
