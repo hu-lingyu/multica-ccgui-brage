@@ -1,94 +1,96 @@
-# MCB · Multica Claude 会话桥（multica-claude-brage）
+# MCB · Multica Claude Session Bridge (multica-claude-brage)
 
-把 Multica 上的 agent 运行导出为 Claude Code 会话：**不用重跑、不用重新注入上下文**，IDEA 的 Claude Code 插件里带着完整对话续聊。
+**English** | [中文](README.zh.md)
 
-**不想开服务器插件？** companion 本身就是一个纯本地面板（无任何服务器改动）：
+Export agent runs from Multica as Claude Code sessions: **no re-running, no context re-injection** — continue the conversation in IDEA's Claude Code plugin with the full history.
+
+**Don't want the server plugin?** companion itself is a pure local panel (no server changes at all):
 
 ```
 python companion.py serve
-# 浏览器打开 http://127.0.0.1:8787
-#   选 issue → 选运行 → 浏览消息 → 导出（项目路径自动记忆）
+# open http://127.0.0.1:8787 in a browser
+#   pick issue → pick run → browse messages → export (project path is remembered)
 ```
 
-走的和插件模式完全相同的转换链路（CLI 读数据 → 生成 JSONL → `~/.claude/projects/<项目路径>/` → IDEA 续聊），只是入口从 Multica 页面换成了本机网页。
+Same conversion pipeline as plugin mode (CLI reads data → writes JSONL → `~/.claude/projects/<project path>/` → continue in IDEA), just with a local web page as the entry point instead of the Multica UI.
 
 ```
-Multica issue 页（浏览器/桌面端）
-  └─ Claude 会话面板（本插件 surface）
-       ├─ 列出该 issue 的所有运行
-       ├─ 浏览消息流（工具调用、结果、回复）
-       └─ 「导出为 Claude Code 会话」→ companion 服务落盘
-            └─ ~/.claude/projects/<项目路径>/<session>.jsonl
-                 └─ IDEA 打开该项目 → Claude Code 插件会话列表 → 续聊
+Multica issue page (browser/desktop)
+  └─ Claude session panel (this plugin's surface)
+       ├─ lists all runs of the issue
+       ├─ browse the message stream (tool calls, results, replies)
+       └─ "Export as Claude Code session" → companion service writes it to disk
+            └─ ~/.claude/projects/<project path>/<session>.jsonl
+                 └─ open the project in IDEA → Claude Code plugin session list → continue
 ```
 
-## 文件
+## Files
 
-| 文件 | 作用 |
+| File | Purpose |
 | --- | --- |
-| `multica.plugin.json` | 插件清单（issue_panel surface，scopes: issues:read + net:127.0.0.1） |
-| `ui/main.js` | 面板界面：列运行、浏览消息、导出按钮 |
-| `companion.py` | 本机 companion 服务：读 CLI 数据 + 生成 JSONL（HTTPS，127.0.0.1:8787） |
-| `dashboard.html` | 纯本地面板（浏览器打开即用，无需插件系统） |
-| `bridge/multica-claude-bridge.py` | 命令行桥接脚本（单 run 导出） |
-| `bundle.zip` | 发布用插件包（zip，含清单 + ui/main.js） |
-| `validate.py` | 清单/包约束校验（镜像 server/pkg/plugincontract 规则） |
-| `test_merge_syncback.py` | 回写合并粒度 + 附件提取的离线回归测试 |
-| `DEPLOY.md` | 部署文档（同事上手用） |
+| `multica.plugin.json` | Plugin manifest (issue_panel surface, scopes: issues:read + net:127.0.0.1) |
+| `ui/main.js` | Panel UI: list runs, browse messages, export button |
+| `companion.py` | Local companion service: reads CLI data + generates JSONL (HTTPS, 127.0.0.1:8787) |
+| `dashboard.html` | Pure local panel (open in browser, no plugin system needed) |
+| `bridge/multica-claude-bridge.py` | Command-line bridge script (single-run export) |
+| `bundle.zip` | Release plugin package (zip: manifest + ui/main.js) |
+| `validate.py` | Manifest/package constraint checks (mirrors server/pkg/plugincontract rules) |
+| `test_merge_syncback.py` | Offline regression tests for sync-back merge granularity + attachment extraction |
+| `DEPLOY.md` | Deployment guide (for colleagues getting started) |
 
-## 安装
+## Installation
 
-### 方案一：纯本地面板（推荐，不动服务器）
+### Option 1: pure local panel (recommended, no server changes)
 
 ```
 python companion.py serve
 ```
 
-浏览器打开 `http://127.0.0.1:8787` 即可（建议做成开机自启）。需要 HTTPS 仅在插件模式才用得上，`init` 步骤可跳过。
+Open `http://127.0.0.1:8787` in a browser (consider making it start on boot). HTTPS is only needed for plugin mode; you can skip the `init` step.
 
-### 方案二：集成进 Multica 页面（需要服务器开插件系统）
+### Option 2: integrate into the Multica page (requires the server's plugin system)
 
-1. **证书**（只需一次）：
+1. **Certificate** (once):
    ```
    python companion.py init
    ```
-   生成自签证书并安装到当前用户 Root 存储（面板 HTTPS 用；纯本地面板不需要）
+   Generates a self-signed certificate and installs it into the current user's Root store (for the panel's HTTPS; not needed for the local panel).
 
-2. **启动服务**（保持常驻）：
+2. **Start the service** (keep it running):
    ```
    python companion.py serve
    ```
 
-3. **安装插件**：Multica 工作区 → 插件 → 上传 `bundle.zip`（或指向本目录的本地开发通道），授权 scopes（issues:read、net:127.0.0.1），启用。插件配置里填「项目路径」= IDEA 打开的工程目录（如 `C:\dev\your-project`）。
+3. **Install the plugin**: Multica workspace → Plugins → upload `bundle.zip` (or point at this directory as a local dev channel), grant scopes (issues:read, net:127.0.0.1), enable. In the plugin config, set "Project path" = the project directory IDEA opens (e.g. `C:\dev\your-project`).
 
-## 会话回写（续聊内容发回 Multica）
+## Session sync-back (send continued conversations back to Multica)
 
-面板「会话回写」tab：把 IDEA 里续聊产生的新消息以评论形式发回原 issue。
+The panel's "Session sync-back" tab: posts new messages produced in IDEA back to the original issue as comments.
 
-- 自动跳过从 Multica 导入的历史内容，重复同步不会重复发（按文本去重 + 同步水位）
-- 脚手架消息过滤（`No response requested.`、中断标记、技能目录行）与过程性发言过滤
-- 评论粒度可选：每条消息，或按轮次合并（提问 + 智能体回复合成一条）
-- 消息里引用的本地文件（`@路径`、`![](路径)`、`[](路径)`）会作为评论附件上传
-- 智能体的发言带【智能体名】署名（评论作者固定为当前登录账号，CLI 无代发参数）
+- Skips content imported from Multica automatically; repeated syncs never duplicate (text dedup + sync watermark)
+- Filters scaffold messages (`No response requested.`, interruption markers, skill-directory lines) and process chatter
+- Comment granularity is selectable: per message, or merged per turn (question + agent reply combined into one)
+- Local files referenced in messages (`@path`, `![](path)`, `[](path)`) are uploaded as comment attachments
+- Agent messages carry the agent's name as a signature (the comment author is always the logged-in account; the CLI has no send-as parameter)
 
-## 开发
+## Development
 
 ```bash
-python validate.py          # 插件清单/包校验
-python test_merge_syncback.py   # 回写合并 + 附件离线测试
+python validate.py          # plugin manifest/package checks
+python test_merge_syncback.py   # offline tests for sync-back merge + attachments
 python -m py_compile companion.py
 ```
 
-- 修改 `ui/main.js` / `multica.plugin.json` 后重新生成 `bundle.zip`（内容 = 清单 + ui/main.js）
-- companion 服务改动后重启 `python companion.py serve` 生效
-- 运行时状态（`companion.json`、`summary-cache.json`、`export-history.json`、`syncback-history.json`）是本机数据，已 gitignore，不会发布
+- After changing `ui/main.js` / `multica.plugin.json`, regenerate `bundle.zip` (contents = manifest + ui/main.js)
+- Restart `python companion.py serve` after changing the companion service
+- Runtime state (`companion.json`, `summary-cache.json`, `export-history.json`, `syncback-history.json`) is local data, gitignored, never published
 
-## 常见问题
+## FAQ
 
-- **会话文件在哪**：`~/.claude/projects/<编码后的项目路径>/<session>.jsonl`，编码规则与 Claude Code 原生一致（逐字符替换分隔符）
-- **IDEA 里看不到会话**：确认 IDEA 打开的项目路径 == 导出时的项目路径（Claude Code 按 cwd 索引会话）
-- **多 profile / 多 workspace**：companion 自动检测；检测失败时面板会提示手动选择
+- **Where are session files**: `~/.claude/projects/<encoded project path>/<session>.jsonl`, encoding matches Claude Code's native rules (character-by-character separator substitution)
+- **Can't see the session in IDEA**: confirm the project path IDEA opens == the export project path (Claude Code indexes sessions by cwd)
+- **Multiple profiles / workspaces**: companion auto-detects; if detection fails the panel prompts manual selection
 
-## 许可
+## License
 
-MIT，见 [LICENSE](LICENSE)。
+MIT, see [LICENSE](LICENSE).
