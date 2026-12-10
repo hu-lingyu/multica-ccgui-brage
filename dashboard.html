@@ -240,10 +240,16 @@
   .issue-dd-empty { padding: 10px 9px; font-size: 13.5px; color: var(--red); cursor: default; }
   .issue-dd-empty:hover { background: transparent; }
   .issue-dd-foot { font-size: 12.5px; color: var(--muted); padding: 4px 9px 2px; }
-  .issue-dd-menu > input { width: 100%; box-sizing: border-box; font-size: 13.5px; padding: 7px 10px;
+  .issue-dd-search { position: relative; margin-bottom: 6px; }
+  .issue-dd-search > input { width: 100%; box-sizing: border-box; font-size: 13.5px; padding: 7px 28px 7px 10px;
     border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg);
-    outline: none; margin-bottom: 6px; }
-  .issue-dd-menu > input:focus { border-color: var(--accent); }
+    outline: none; }
+  .issue-dd-search > input:focus { border-color: var(--accent); }
+  .issue-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    width: 18px; height: 18px; border: none; border-radius: 50%; background: var(--line);
+    color: var(--muted); font-size: 11px; line-height: 1; cursor: pointer; padding: 0;
+    display: flex; align-items: center; justify-content: center; }
+  .issue-clear:hover { background: var(--accent-soft); color: var(--fg); }
   .el-pager-jumper input { width: 7ch; min-width: 52px; height: 30px; flex: none;
     box-sizing: border-box; padding: 0 2px;
     text-align: center; font-size: 13px;
@@ -278,7 +284,10 @@
       <div class="issue-dd grow" id="issueDd">
         <button type="button" class="issue-dd-btn" id="issueDdBtn"><span class="txt" id="issueDdTxt">选择工单会话…</span><span class="caret">▼</span></button>
         <div class="issue-dd-menu" id="issueDdMenu">
-          <input id="issueSearch" placeholder="搜索 issue（编号或标题关键词）" autocomplete="off">
+          <div class="issue-dd-search">
+            <input id="issueSearch" placeholder="搜索 issue（编号或标题关键词）" autocomplete="off">
+            <button type="button" class="issue-clear" id="issueClear" hidden title="清空搜索">✕</button>
+          </div>
           <div id="issueDdItems"></div>
           <div class="issue-dd-foot" id="issueDdFoot"></div>
         </div>
@@ -595,6 +604,7 @@
       item.onclick = function () {
         state.issueId = issue.id;
         $("issueSearch").value = "";
+        $("issueClear").hidden = true;
         issueSelected();
       };
       box.appendChild(item);
@@ -727,11 +737,19 @@
     });
   });
 
-  function openIssueDd() { $("issueDd").classList.add("open"); $("issueSearch").focus(); }
+  function openIssueDd() {
+    $("issueDd").classList.add("open");
+    $("issueClear").hidden = !$("issueSearch").value;
+    $("issueSearch").focus();
+  }
   function closeIssueDd() { $("issueDd").classList.remove("open"); }
   $("issueDdBtn").onclick = function (ev) {
     ev.stopPropagation();
     $("issueDd").classList.toggle("open");
+    if ($("issueDd").classList.contains("open")) {
+      $("issueClear").hidden = !$("issueSearch").value;
+      $("issueSearch").focus();
+    }
   };
   document.addEventListener("click", function (ev) {
     if (!$("issueDd").contains(ev.target)) closeIssueDd();
@@ -739,7 +757,16 @@
   document.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape") closeIssueDd();
   });
-  $("issueSearch").oninput = function () { renderIssueOptions(this.value); };
+  $("issueSearch").oninput = function () {
+    renderIssueOptions(this.value);
+    $("issueClear").hidden = !this.value;
+  };
+  $("issueClear").onclick = function () {
+    $("issueSearch").value = "";
+    $("issueClear").hidden = true;
+    renderIssueOptions("");
+    $("issueSearch").focus();
+  };
   $("refreshBtn").onclick = loadIssues;
   document.querySelectorAll(".export-one").forEach(function (b) {
     b.onclick = function () { exportRun(state.selected); };
