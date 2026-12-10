@@ -751,7 +751,8 @@
         saveCurrentCwd();
         out.className = "export-out ok";
         var mat = (res.data.materialized || []).length ? " · 已补齐 " + (res.data.materialized || []).length + " 个文档到本地项目" : "";
-        var trim = (res.data.compressed || res.data.dropped) ? " · 历史较大：" + (res.data.compressed ? "已压缩较早的 " + res.data.compressed + " 条消息（工具输出/长文本截短），" : "") + (res.data.dropped ? "并省略最早的 " + res.data.dropped + " 条" : "") + "（完整内容在 Multica 工单可查）" : "";
+        var trim = res.data.summarized ? " · 历史较大：较早的 " + res.data.summarized + " 条消息已由模型压缩为语义摘要（完整内容在 Multica 工单可查）" :
+          ((res.data.compressed || res.data.dropped) ? " · 历史较大：" + (res.data.compressed ? "已压缩较早的 " + res.data.compressed + " 条消息（工具输出/长文本截短），" : "") + (res.data.dropped ? "并省略最早的 " + res.data.dropped + " 条" : "") + "（完整内容在 Multica 工单可查）" : "");
         var head = run ? ("已导出该运行 " + res.data.lines + " 条消息" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : "")) :
           ("已合并导出 " + res.data.run_count + " 个运行 · " + res.data.lines + " 条消息" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : ""));
         head += mat + trim;

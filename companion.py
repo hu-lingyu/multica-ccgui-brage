@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import hashlib
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+import urllib.request
 
 CLAUDE_VERSION = "2.1.309"
 NAMESPACE = uuid.UUID("a3c2e7b1-4d5b-4f6a-9c8d-2e1f0a9b8c7d")
@@ -274,6 +276,190 @@ def compress_messages_to_budget(messages: list[dict], budget: int) -> tuple[list
         kept = [messages[-1]]
     compressed = sum(1 for i, m in enumerate(messages) if i < split)
     return kept, compressed, len(messages) - len(kept)
+
+
+# --- Semantic (model-driven) compression -------------------------------------
+# Layered design (borrowed from billion-context, adapted to offline export):
+#   Zone A (newest ~55% of budget): verbatim.
+#   Zone B (everything before it): replaced by ONE model-generated summary
+#     block placed right after the issue context, so the session prefix stays
+#     stable (prompt-cache friendly) and the resumed agent keeps the full
+#     story instead of truncated tool logs.
+#   Full text stays in the Multica issue — the summary block is the pointer
+#     (reversibility), like billion-context's decompress/search tools.
+# The summary backend defaults to magpie (the local Claude Code relay, see
+# ~/.claude/settings.json); override via MCB_SUMMARY_BASE / MCB_SUMMARY_TOKEN /
+# MCB_SUMMARY_MODEL. Any failure falls back to head+tail truncation, so an
+# export never breaks just because the summarizer is unreachable.
+SUMMARY_BASE = os.environ.get("MCB_SUMMARY_BASE", "http://127.0.0.1:3425")
+SUMMARY_TOKEN = os.environ.get("MCB_SUMMARY_TOKEN", "magpie")
+SUMMARY_MODEL = os.environ.get("MCB_SUMMARY_MODEL", "deepseek/deepseek-flash[1m]")
+SUMMARY_INPUT_CHARS = 80_000  # pre-trimmed transcript fed to one summarizer call
+SUMMARY_TIMEOUT = 120
+SUMMARY_CACHE = HERE / "summary-cache.json"
+SUMMARY_CACHE_MAX = 50
+
+SUMMARY_SYSTEM = (
+    "你是会话压缩器：把一段 Multica agent 运行记录压缩成结构化摘要，供后续开发在 IDE 中续聊使用。"
+    "输出中文 Markdown，固定包含这些小节：## 背景与目标 / ## 关键结论 / "
+    "## 修改过的文件（保留完整路径）/ ## 运行过的命令与结果 / ## 未解决的问题与下一步。"
+    "只记录事实，不加评论；保留工单编号、文件路径、类名/方法名、commit 号等关键定位信息。"
+)
+
+
+def _render_for_summary(messages: list[dict]) -> str:
+    """Compact chronological rendering of a message zone for the summarizer.
+
+    Tool outputs / long text are pre-trimmed (head+tail) so even a huge zone
+    fits one model call; when the zone still overflows, the OLDEST records are
+    dropped first (they overlap the issue context already verbatim at the
+    session opening) and the prompt says so.
+    """
+    parts: list[str] = []
+    size = 0
+    for m in messages:
+        ts = (m.get("created_at") or "")[:16]
+        t = m.get("type")
+        if t == "text":
+            body, label = _cap_text(m.get("content") or "", 1500, 400), "assistant"
+        elif t == "tool_use":
+            body = _cap_text(json.dumps(m.get("input") or {}, ensure_ascii=False), 800, 200)
+            label = f"tool_use {m.get('tool') or '?'}"
+        elif t == "tool_result":
+            out = m.get("output")
+            body = _cap_text(out if isinstance(out, str) else json.dumps(out, ensure_ascii=False), 900, 400)
+            label = "tool_result"
+        elif t == "error":
+            body, label = _cap_text(m.get("content") or "", 500, 100), "error"
+        else:
+            continue
+        if not body:
+            continue
+        chunk = f"[{ts}] {label}: {body}"
+        if size + len(chunk) > SUMMARY_INPUT_CHARS:
+            break
+        parts.append(chunk)
+        size += len(chunk)
+    return "\n".join(parts)
+
+
+def _call_summary_api(system: str, user: str) -> str | None:
+    """One Anthropic-compatible /v1/messages call through the summary backend."""
+    body = json.dumps({
+        "model": SUMMARY_MODEL,
+        "max_tokens": 4000,
+        "system": system,
+        "messages": [{"role": "user", "content": user}],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        SUMMARY_BASE.rstrip("/") + "/v1/messages",
+        data=body,
+        headers={
+            "anthropic-version": "2023-06-01",
+            "x-api-key": SUMMARY_TOKEN,
+            "content-type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=SUMMARY_TIMEOUT) as r:
+            data = json.loads(r.read())
+        text = "\n".join(
+            b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
+        ).strip()
+        return text or None
+    except Exception:
+        return None
+
+
+def _summary_cache() -> dict:
+    try:
+        data = json.loads(SUMMARY_CACHE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_summary_cache(cache: dict) -> None:
+    try:
+        entries = sorted(
+            cache.items(), key=lambda kv: kv[1].get("created") or "", reverse=True
+        )[:SUMMARY_CACHE_MAX]
+        SUMMARY_CACHE.write_text(
+            json.dumps(dict(entries), ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    except Exception:
+        pass  # cache is best-effort; never fail an export over it
+
+
+def compress_messages(
+    messages: list[dict], budget: int, issue: dict | None = None,
+    cache_key: str | None = None,
+) -> tuple[list[dict], int, int, int]:
+    """Layered compression: (messages, compressed, dropped, summarized).
+
+    Newest ~55% of the budget stays verbatim; the older zone is replaced by
+    ONE model-generated summary block (semantic compression, like Claude Code's
+    auto-compact). Falls back to head+tail truncation when no summary backend
+    is reachable, so exports never fail.
+    """
+    total = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+    if total <= budget:
+        return messages, 0, 0, 0
+
+    # Newest verbatim within ~55% of the budget; everything before is summarized.
+    size = 0
+    split = len(messages)
+    for i in range(len(messages) - 1, -1, -1):
+        s = len(json.dumps(messages[i], ensure_ascii=False))
+        if size + s > budget * 0.55:
+            break
+        size += s
+        split = i
+    if split <= 0:
+        kept, compressed, dropped = compress_messages_to_budget(messages, budget)
+        return kept, compressed, dropped, 0
+
+    middle, verbatim = messages[:split], messages[split:]
+    rendered = _render_for_summary(middle)
+    identifier = (issue or {}).get("identifier") or (issue or {}).get("id") or "此工单"
+    if not rendered:
+        kept, compressed, dropped = compress_messages_to_budget(messages, budget)
+        return kept, compressed, dropped, 0
+
+    summary = None
+    key = hashlib.sha1(f"{cache_key}|{rendered}".encode("utf-8")).hexdigest() if cache_key else None
+    if key:
+        summary = _summary_cache().get(key, {}).get("summary")
+    if not summary:
+        user = (
+            f"以下是工单 {identifier} 较早的运行记录（按时间正序；区间开头部分可能已省略，"
+            "工具输出已截短，完整内容在 Multica 工单可查）：\n\n"
+            f"{rendered}\n\n请输出该区间的压缩摘要。"
+        )
+        summary = _call_summary_api(SUMMARY_SYSTEM, user)
+        if summary and key:
+            cache = _summary_cache()
+            cache[key] = {
+                "summary": summary,
+                "created": datetime.now(timezone.utc).isoformat(),
+            }
+            _save_summary_cache(cache)
+    if not summary:
+        # Summarizer unreachable: keep the old head+tail behavior.
+        kept, compressed, dropped = compress_messages_to_budget(messages, budget)
+        return kept, compressed, dropped, 0
+
+    block = (
+        f"[Multica 历史压缩摘要] 以下较早的运行记录（{len(middle)} 条）已由模型压缩为语义摘要；"
+        f"原文可查 Multica 工单 {identifier}（完整消息流与评论）。续聊时以此摘要为历史背景：\n\n{summary}"
+    )
+    out = [
+        {"type": "text", "content": block, "created_at": middle[0].get("created_at") or ""},
+        *verbatim,
+    ]
+    return out, len(middle), 0, 1
 
 
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str,
@@ -564,31 +750,56 @@ SEED_RE = re.compile(r"\[Multica issue ([A-Za-z]+-\d+)\]")
 COMMENT_MARK = "[Multica 评论"
 
 
+def cwd_issue_map() -> dict[str, str]:
+    """cwd → issue identifier, from past exports: a hand-started CC GUI session
+    in a bridge-exported project still resolves to its issue."""
+    mapping: dict[str, str] = {}
+    for e in load_history():
+        cwd = (e.get("cwd") or "").strip()
+        ident = (e.get("identifier") or "").strip()
+        if cwd and ident:
+            mapping[cwd] = ident
+    return mapping
+
+
 def sessions_root() -> Path:
     return Path.home() / ".claude" / "projects"
 
 
 def scan_sessions(limit: int = 60) -> list[dict]:
     """Recent Claude Code session files, newest first, with the Multica issue
-    each one was exported from (parsed from the seed context line)."""
+    each one belongs to: the seed line when the bridge exported it, else the
+    issue whose project cwd the session runs in."""
+    cwd_map = cwd_issue_map()
     items: list[dict] = []
     for path in sorted(sessions_root().glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
         if len(items) >= limit:
             break
         try:
-            first = json.loads(path.read_text(encoding="utf-8", errors="replace").splitlines()[0])
+            head = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()[:10]
+            first = json.loads(head[0]) if head else {}
         except Exception:
             continue
-        text0 = ""
-        content = (first.get("message") or {}).get("content")
-        if isinstance(content, list):
-            text0 = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-        elif isinstance(content, str):
-            text0 = content
+        texts: list[str] = []
+        cwd = ""
+        for line in head:
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            content = (rec.get("message") or {}).get("content")
+            if isinstance(content, list):
+                texts += [b.get("text", "") for b in content if isinstance(b, dict)]
+            elif isinstance(content, str):
+                texts.append(content)
+            cwd = rec.get("cwd") or cwd
+        text0 = " ".join(t for t in texts if t)
         hint = None
         m = SEED_RE.search(text0)
         if m:
             hint = m.group(1)
+        elif cwd and cwd in cwd_map:
+            hint = cwd_map[cwd]
         items.append({
             "path": str(path),
             "project": path.parent.name,
@@ -629,6 +840,8 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
             continue
         if not after_uuid and SEED_RE.search(text):
             continue  # our seed header, not a real turn
+        if text.startswith("[Multica agent "):
+            continue  # the carried agent instructions, not a CC GUI turn
         out.append({
             "uuid": rec.get("uuid") or "",
             "ts": rec.get("timestamp") or "",
@@ -1044,9 +1257,13 @@ class Handler(BaseHTTPRequestHandler):
             run_count = len(runs)
             path_map = [(r.get("work_dir") or "", cwd) for r in runs]
 
-        # Compress older history so the resumed session fits the model's
-        # context window; see EXPORT_BUDGET_CHARS.
-        messages, compressed, dropped = compress_messages_to_budget(messages, EXPORT_BUDGET_CHARS)
+        # Layered compression: newest ~55% verbatim, older zone summarized by
+        # one model call (semantic compression); falls back to head+tail
+        # truncation when the summarizer is unreachable. See compress_messages.
+        cache_key = f"{issue_id}:{','.join(str(r.get('id')) for r in runs)}"
+        messages, compressed, dropped, summarized = compress_messages(
+            messages, EXPORT_BUDGET_CHARS, issue, cache_key
+        )
 
         # Agent platform instructions (their Multica agent definition) are not
         # part of the run transcript; carry them as the session's opening
@@ -1140,6 +1357,7 @@ class Handler(BaseHTTPRequestHandler):
             "lines": len(lines),
             "compressed": compressed,
             "dropped": dropped,
+            "summarized": summarized,
         })
         self._json(200, {
             "ok": True,
@@ -1151,6 +1369,7 @@ class Handler(BaseHTTPRequestHandler):
             "lines": len(lines),
             "compressed": compressed,
             "dropped": dropped,
+            "summarized": summarized,
             "session_file": str(out_path),
             "cwd": cwd,
         })

@@ -1,5 +1,6 @@
 cert/
 companion.json
+summary-cache.json
 __pycache__/
 *.log
 .measure/

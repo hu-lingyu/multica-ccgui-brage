@@ -81,6 +81,16 @@ start http://127.0.0.1:8787/
 | `MULTICA_PROFILE` | 指定 multica profile 名 | 机器上装了多个 Multica 账号/profile |
 | `MULTICA_WORKSPACE_ID` | 指定工作区 UUID | 账号下有多个工作区且 CLI 无法唯一解析 |
 | `OPENSSL` | openssl 可执行文件路径 | openssl 不在 PATH（仅 `init` 用） |
+| `MCB_SUMMARY_BASE` | 摘要服务地址，默认 `http://127.0.0.1:3425`（本机 magpie） | 机器上没有 magpie / 中转端口不同 |
+| `MCB_SUMMARY_TOKEN` | 摘要服务令牌，默认 `magpie` | 中转服务要求别的令牌 |
+| `MCB_SUMMARY_MODEL` | 摘要用模型，默认 `deepseek/deepseek-flash[1m]` | 想换更便宜/更强的模型 |
+
+**会话压缩行为**（合并导出超过 150 万字符预算时触发，小导出不受影响）：
+
+- 最新的约 55% 预算消息**原样保留**；更早的消息由**一次模型调用**压成结构化语义摘要（背景/结论/改过的文件/命令结果/待办），作为会话开头的一段历史摘要——类似 Claude Code 的 auto-compact，比逐条截短信息保真度高得多；
+- 摘要按内容哈希缓存在本机（`summary-cache.json`），重复导出同一批运行不重复调用模型；
+- **摘要服务不可用时自动退回**逐条 head+tail 截短（旧行为），导出不会失败——没配 magpie 的同事机器也能正常用，只是压缩质量稍差；
+- 同事机器若没有 magpie，只需设 `MCB_SUMMARY_BASE` 指向任意 Anthropic 兼容接口（或不设，走退回路径）。
 
 示例（cmd）：
 
