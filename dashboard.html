@@ -88,7 +88,7 @@
   select { min-width: 380px; cursor: pointer; }
   .agent-sel { min-width: 0; width: auto; max-width: 220px; height: 34px; font-size: 13px; padding: 0 8px; }
   .search { position: relative; }
-  .search input { width: 100%; padding-left: 32px; }
+  .search input { width: 100%; padding-left: 32px; padding-right: 28px; }
   .search::before {
     content: "🔍"; position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
     font-size: 13px; opacity: .5; pointer-events: none;
@@ -360,7 +360,7 @@
       <input id="savePathInput" placeholder="粘贴路径后保存">
       <button id="savePathBtn">保存</button>
     </div>
-    <div class="search" style="margin-bottom:10px"><input id="pathSearch" placeholder="搜索路径或备注"></div>
+    <div class="search" style="margin-bottom:10px"><input id="pathSearch" placeholder="搜索路径或备注"><button type="button" class="issue-clear" id="pathClear" hidden title="清空搜索">✕</button></div>
     <div id="savedPaths"><div class="side-empty">还没有保存的路径</div></div>
     <div class="el-pager" id="pathPager" hidden>
       <button class="el-pager-btn" id="pathPrev" title="上一页" aria-label="上一页">‹</button>
@@ -985,7 +985,16 @@
   $("refreshSessionsBtn").onclick = loadSessions;
 
   $("pathSearch").oninput = function () {
-    state.savedQuery = this.value; state.savedPage = 1; renderSavedPaths();
+    state.savedQuery = this.value; state.savedPage = 1;
+    $("pathClear").hidden = !this.value;
+    renderSavedPaths();
+  };
+  $("pathClear").onclick = function () {
+    $("pathSearch").value = "";
+    state.savedQuery = ""; state.savedPage = 1;
+    $("pathClear").hidden = true;
+    renderSavedPaths();
+    $("pathSearch").focus();
   };
   $("pathPrev").onclick = function () { if (state.savedPage > 1) { state.savedPage--; renderSavedPaths(); } };
   $("pathNext").onclick = function () {
