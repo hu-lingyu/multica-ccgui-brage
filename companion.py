@@ -932,6 +932,22 @@ def sync_back(issue_id: str, session_path: str) -> dict:
             set_sync_watermark(issue_id, session_path, m["uuid"])
     except RuntimeError as exc:
         return {"ok": False, "error": str(exc), "posted": posted}
+    try:
+        ident = ""
+        try:
+            ident = str(fetch_issue(cli, profile, workspace, issue_id).get("identifier") or "")
+        except Exception:
+            pass
+        append_history({
+            "kind": "syncback",
+            "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "issue_id": issue_id,
+            "identifier": ident,
+            "session_file": session_path,
+            "posted": posted,
+        })
+    except Exception:
+        pass  # history is best-effort; never fail a sync over it
     return {"ok": True, "comment_id": last_id, "posted": posted}
 
 
@@ -1350,6 +1366,7 @@ class Handler(BaseHTTPRequestHandler):
             state.setdefault("session_boundaries", {})[str(out_path)] = lines[-1]["uuid"]
         save_state(state)
         append_history({
+            "kind": "export",
             "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "issue_id": str(issue.get("id") or issue_id),
             "identifier": str(issue.get("identifier") or ""),

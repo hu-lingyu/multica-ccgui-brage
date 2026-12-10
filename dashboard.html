@@ -126,6 +126,11 @@
   .hist-row { cursor: default; }
   .hist-row:hover { transform: none; }
   #historyList { display: flex; flex-direction: column; gap: 8px; }
+  .hist-section-title { font-size: 13px; font-weight: 600; color: var(--muted);
+    margin: 12px 2px 6px; display: flex; gap: 8px; align-items: center; }
+  .hist-section-title:first-child { margin-top: 0; }
+  .hist-count { font-size: 12px; color: var(--muted); background: var(--line);
+    border-radius: 999px; padding: 1px 8px; font-weight: 500; }
   .hist-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
   .hist-toolbar .search { max-width: 320px; }
   button.ghost { padding: 7px 12px; font-size: 13px; font-weight: 500; }
@@ -432,7 +437,7 @@
         <button id="refreshHistoryBtn" class="ghost">刷新</button>
         <button id="clearHistoryBtn" class="ghost">清空</button>
       </div>
-      <div id="historyList"><div class="empty">暂无导出记录</div></div>
+      <div id="historyList"><div class="empty">暂无记录</div></div>
       <div class="el-pager" id="historyPager" hidden>
         <button class="el-pager-btn" id="historyPrev" title="上一页" aria-label="上一页">‹</button>
         <ul class="el-pager-numbers" id="historyNumbers"></ul>
@@ -1109,13 +1114,16 @@
     var row = document.createElement("div");
     row.className = "run hist-row";
     row.innerHTML = '<span class="dot"></span><div class="meta"></div>';
+    var isSync = e.kind === "syncback";
     row.querySelector(".meta").innerHTML =
       '<span class="title">' + escapeHtml((e.identifier || e.issue_id || "—") +
         (e.title ? " · " + e.title : "")) + "</span>" +
       "<span></span>";
     row.querySelector(".meta span:last-child").textContent =
-      (e.exported_at || "") + " · " + (e.agent || "自动") + " · " + (e.cwd || "") +
-      " · " + (e.run_count || 1) + " 运行 / " + (e.lines || 0) + " 行";
+      (e.exported_at || "") + " · " +
+      (isSync ? (e.posted || 0) + " 条消息回写" :
+        ((e.agent || "自动") + " · " + (e.cwd || "") +
+         " · " + (e.run_count || 1) + " 运行 / " + (e.lines || 0) + " 行"));
     row.title = e.session_file || "";
     return row;
   }
@@ -1137,15 +1145,29 @@
     box.innerHTML = "";
     $("historyPager").hidden = true;
     if (!state.history.length) {
-      box.innerHTML = '<div class="empty">暂无导出记录</div>';
+      box.innerHTML = '<div class="empty">暂无记录</div>';
       return;
     }
     if (!items.length) {
       box.innerHTML = '<div class="empty">没有匹配「' + escapeHtml(state.histQuery) + '」的记录</div>';
       return;
     }
-    items.slice().reverse().slice((state.histPage - 1) * state.histPageSize, state.histPage * state.histPageSize)
-      .forEach(function (e) { box.appendChild(historyRow(e)); });
+    var pageItems = items.slice().reverse()
+      .slice((state.histPage - 1) * state.histPageSize, state.histPage * state.histPageSize);
+    var exports = items.filter(function (e) { return e.kind !== "syncback"; });
+    var syncbacks = items.filter(function (e) { return e.kind === "syncback"; });
+    function section(title, count, rows) {
+      if (!rows.length) return;
+      var head = document.createElement("div");
+      head.className = "hist-section-title";
+      head.innerHTML = escapeHtml(title) + '<span class="hist-count">' + count + "</span>";
+      box.appendChild(head);
+      rows.forEach(function (e) { box.appendChild(historyRow(e)); });
+    }
+    section("Multica → CC GUI 导出", exports.length,
+      pageItems.filter(function (e) { return e.kind !== "syncback"; }));
+    section("CC GUI → Multica 回写", syncbacks.length,
+      pageItems.filter(function (e) { return e.kind === "syncback"; }));
     fillPagerNumbers("historyNumbers", state.histPage, pages,
       function (p) { state.histPage = p; renderHistory(); });
     $("historyPrev").disabled = state.histPage <= 1;
