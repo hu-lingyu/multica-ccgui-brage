@@ -379,7 +379,13 @@
   <div class="tabpanel" id="panel-back" hidden>
     <div class="card">
       <div class="row">
-        <select id="sessionSel" class="grow"><option value="">选择 CC GUI 会话文件…</option></select>
+        <div class="issue-dd grow" id="sessionDd">
+          <input id="sessionDdInput" class="issue-dd-input" placeholder="选择 CC GUI 会话文件…（输入编号、路径或时间搜索）" autocomplete="off">
+          <button type="button" class="issue-clear" id="sessionClear" hidden title="清空">✕</button>
+          <div class="issue-dd-menu" id="sessionDdMenu">
+            <div class="issue-dd-items" id="sessionDdItems"></div>
+          </div>
+        </div>
         <select id="syncIssueSel"><option value="">选择工单会话…</option></select>
         <button id="refreshSessionsBtn">刷新会话</button>
         <button id="syncBackBtn" class="primary" disabled>同步回 Multica</button>
@@ -421,7 +427,8 @@
     mergeSel: null,
     msgs: [], page: 1, pageSize: 3, runPage: 1, runPageSize: 3,
     savedPage: 1, savedPageSize: 5, savedQuery: "", savedPages: 1,
-    history: [], histPage: 1, histPageSize: 5, histQuery: "" };
+    history: [], histPage: 1, histPageSize: 5, histQuery: "",
+    sessions: [], sessionPath: "" };
 
   function $(id) { return document.getElementById(id); }
 
@@ -924,19 +931,54 @@
     if (ev.key === "Enter") $("savePathBtn").onclick();
   });
 
+  function sessionLabel(s) {
+    return (s.issue_hint ? s.issue_hint + " · " : "（非桥接导出） · ") +
+      s.project + " · " + s.mtime;
+  }
+
+  function renderSessionOptions(filter) {
+    var box = $("sessionDdItems");
+    var f = (filter || "").trim().toLowerCase();
+    var list = state.sessions.filter(function (s) {
+      if (!f) return true;
+      return sessionLabel(s).toLowerCase().indexOf(f) !== -1;
+    });
+    box.innerHTML = "";
+    var ph = document.createElement("div");
+    ph.className = "issue-dd-ph";
+    ph.textContent = f ? ("选择 CC GUI 会话文件…（" + list.length + "/" + state.sessions.length + " 个匹配）") : "选择 CC GUI 会话文件…";
+    box.appendChild(ph);
+    if (!list.length) {
+      var empty = document.createElement("div");
+      empty.className = "issue-dd-empty";
+      empty.textContent = "没有匹配的会话文件";
+      box.appendChild(empty);
+      return;
+    }
+    list.forEach(function (s) {
+      var item = document.createElement("div");
+      item.className = "issue-dd-item" +
+        (s.path === state.sessionPath ? " on" : "");
+      item.innerHTML = '<span class="id">' + escapeHtml(s.issue_hint || "（非桥接导出）") + "</span>" +
+        '<span class="ttl">' + escapeHtml(s.project + " · " + s.mtime) + "</span>";
+      item.title = s.path;
+      item.onclick = function () {
+        state.sessionPath = s.path;
+        $("sessionDdInput").value = sessionLabel(s);
+        $("sessionClear").hidden = false;
+        closeSessionDd();
+        if (s.issue_hint) fillSyncIssue(s.issue_hint);
+        updateSyncBtn();
+      };
+      box.appendChild(item);
+    });
+  }
+
   function loadSessions() {
     jfetch("/api/sessions").then(function (res) {
       if (!res.ok || !res.data || !res.data.sessions) return;
-      var sel = $("sessionSel");
-      sel.innerHTML = '<option value="">选择 CC GUI 会话文件…</option>';
-      res.data.sessions.forEach(function (s) {
-        var opt = document.createElement("option");
-        opt.value = s.path;
-        opt.textContent = (s.issue_hint ? s.issue_hint + " · " : "（非桥接导出）· ") +
-          s.project + " · " + s.mtime;
-        opt.title = s.path;
-        sel.appendChild(opt);
-      });
+      state.sessions = res.data.sessions;
+      renderSessionOptions("");
     });
   }
 
@@ -956,22 +998,45 @@
     }
   }
 
-  $("sessionSel").onchange = function () {
-    var path = this.value;
-    $("syncBackBtn").disabled = !path || !$("syncIssueSel").value;
-    if (!path) return;
-    var opt = this.options[this.selectedIndex];
-    var hint = opt.textContent.indexOf("（非桥接导出）") === -1 ?
-      opt.textContent.split(" · ")[0] : "";
-    if (hint) fillSyncIssue(hint);
+  function updateSyncBtn() {
+    $("syncBackBtn").disabled = !state.sessionPath || !$("syncIssueSel").value;
+  }
+
+  function openSessionDd() {
+    $("sessionDd").classList.add("open");
+    // Reopening after a selection shows the full list: the input holds the
+    // selected session's label, which must not act as a search filter.
+    var cur = state.sessions.filter(function (s) { return s.path === state.sessionPath; })[0];
+    if (cur && $("sessionDdInput").value === sessionLabel(cur)) renderSessionOptions("");
+    $("sessionClear").hidden = !$("sessionDdInput").value;
+  }
+  function closeSessionDd() { $("sessionDd").classList.remove("open"); }
+  $("sessionDdInput").onfocus = openSessionDd;
+  $("sessionDdInput").onclick = function (ev) { ev.stopPropagation(); openSessionDd(); };
+  document.addEventListener("click", function (ev) {
+    if (!$("sessionDd").contains(ev.target)) closeSessionDd();
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") closeSessionDd();
+  });
+  $("sessionDdInput").oninput = function () {
+    renderSessionOptions(this.value);
+    $("sessionClear").hidden = !this.value;
+  };
+  $("sessionClear").onclick = function (ev) {
+    ev.stopPropagation();
+    state.sessionPath = "";
+    $("sessionDdInput").value = "";
+    $("sessionClear").hidden = true;
+    renderSessionOptions("");
+    $("sessionDdInput").focus();
+    updateSyncBtn();
   };
 
-  $("syncIssueSel").onchange = function () {
-    $("syncBackBtn").disabled = !this.value || !$("sessionSel").value;
-  };
+  $("syncIssueSel").onchange = updateSyncBtn;
 
   $("syncBackBtn").onclick = function () {
-    var path = $("sessionSel").value;
+    var path = state.sessionPath;
     var issueId = $("syncIssueSel").value;
     if (!path || !issueId) return;
     var btn = this;
