@@ -929,7 +929,12 @@ class Handler(BaseHTTPRequestHandler):
         # Agent platform instructions (their Multica agent definition) are not
         # part of the run transcript; carry them as the session's opening
         # context so a resumed CC GUI session keeps the agent's role/rules.
-        agents = fetch_agents(cli, profile, workspace)
+        # Instructions are a bonus: a failing agent list must not break the
+        # transcript export itself.
+        try:
+            agents = fetch_agents(cli, profile, workspace)
+        except Exception:
+            agents = {}
         blocks: list[str] = []
         for run in runs:
             agent = agents.get(str(run.get("agent_id") or ""))
