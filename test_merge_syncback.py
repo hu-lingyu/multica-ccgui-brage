@@ -135,5 +135,39 @@ check("dedup: valid watermark resumes after it (incremental only)",
       len(captured) == 1 and "增量回答一" in captured[0]["body"],
       f"got {len(captured)}")
 
+# --- export content policy: platform scaffolding is not transmitted -------
+probe_msgs = [
+    {"type": "system", "text": "你正在 Multica 平台运行，完成后设置属性", "created_at": "2026-12-10T09:00:00Z"},
+    {"type": "text", "text": "仓库检出成功，开始分析", "created_at": "2026-12-10T09:01:00Z"},
+    {"type": "tool_use", "tool": "Bash", "input": {"command": "ls"},
+     "call_id": "c1", "created_at": "2026-12-10T09:02:00Z"},
+    {"type": "tool_result", "output": "ok", "call_id": "c1",
+     "created_at": "2026-12-10T09:03:00Z"},
+    {"type": "text", "text": "[Multica 任务工单] 请按平台规则流转状态",
+     "created_at": "2026-12-10T09:04:00Z"},
+    {"type": "text", "text": "分析完成，结论如下", "created_at": "2026-12-10T09:05:00Z"},
+]
+probe_lines = companion.build_lines(
+    probe_msgs, None, "task-1", str(tmpdir), "s1",
+    agent_block="[Multica agent 测试智能体] 平台初始指令：\n遵循 rm-ai-spec-plan。",
+)
+probe_bodies = "\n".join(
+    json.dumps(c, ensure_ascii=False)
+    for rec in probe_lines
+    for c in (rec.get("message", {}).get("content") or [])
+    if isinstance(c, dict)
+)
+check("export: system-type scaffolding dropped",
+      "你正在 Multica 平台运行" not in probe_bodies)
+check("export: platform directive text dropped",
+      "请按平台规则流转状态" not in probe_bodies)
+check("export: normal narration kept", "仓库检出成功" in probe_bodies
+      and "分析完成" in probe_bodies)
+check("export: tool pair kept intact",
+      probe_bodies.count('"type": "tool_use"') == 1
+      and probe_bodies.count('"type": "tool_result"') == 1)
+check("export: agent carried instructions still transmitted",
+      "[Multica agent 测试智能体]" in probe_bodies)
+
 print("\n" + ("ALL PASS" if not fails else "FAILURES: " + ", ".join(fails)))
 sys.exit(1 if fails else 0)

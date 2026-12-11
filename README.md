@@ -26,6 +26,8 @@ Multica issue page (browser/desktop)
 
 **Boundary**: a resumed CC session never calls the Multica API to change issue state. Status transitions, property updates, and assignments belong to the Multica side — the CC side only produces analysis and syncs it back as comments. Every exported session carries this notice up front, so the continuation does not replay the agent's state-changing platform steps (those API calls can succeed without persisting, and a stuck agent then retries the endpoint forever).
 
+**Content policy**: an export carries the issue page's visible content (title, description, comments, images/documents as local attachments) plus the agent's carried instructions (their Multica agent definition, unchanged). Platform-injected scaffolding — system prompts and runtime directives — is backend content and is filtered out; tool pairs stay intact so the session remains a working transcript.
+
 ## Files
 
 | File | Purpose |
