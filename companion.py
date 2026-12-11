@@ -158,6 +158,23 @@ def session_id_for(task_id: str) -> str:
     return str(uuid.uuid5(NAMESPACE, "multica-bridge:" + task_id))
 
 
+# Emitted in every exported CC session: the continuation runs in Claude Code,
+# not on the Multica agent runtime, so state-changing platform steps (status
+# transitions, property updates, assignments) must not be replayed there — the
+# API returns success without persisting (property PUTs silently no-op), and a
+# stuck agent then retries the endpoint forever. The Multica side owns state.
+CC_BOUNDARY_NOTICE = """
+
+---
+
+[CC 续聊环境边界]
+本会话由 Multica 导出，在 IDE 的 Claude Code 中续聊。在 CC 中请遵守：
+- 不要调用 Multica API 或 multica CLI 修改工单（状态流转、属性设置、指派等一律不在 CC 中执行）；
+- 平台智能体指令里「完成后设置属性 / 流转状态」等步骤，在 CC 续聊环境中不执行——状态与属性由 Multica 侧处理；
+- 你只需完成分析与产出，结论以评论形式同步回 Multica；如认为工单状态需要变更，在评论中写明建议，由 Multica 侧处理。
+"""
+
+
 def issue_context_prompt(issue: dict) -> str:
     title = issue.get("title") or "(untitled issue)"
     desc = (issue.get("description") or "").strip()
@@ -168,6 +185,7 @@ def issue_context_prompt(issue: dict) -> str:
         "\n\n---\nThe following is the exported transcript of the Multica agent run on this "
         "issue. Continue the work in this IDE session with full context."
     )
+    parts.append(CC_BOUNDARY_NOTICE)
     return "\n".join(parts)
 
 

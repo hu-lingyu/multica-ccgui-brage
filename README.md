@@ -24,6 +24,8 @@ Multica issue page (browser/desktop)
                  └─ open the project in IDEA → Claude Code plugin session list → continue
 ```
 
+**Boundary**: a resumed CC session never calls the Multica API to change issue state. Status transitions, property updates, and assignments belong to the Multica side — the CC side only produces analysis and syncs it back as comments. Every exported session carries this notice up front, so the continuation does not replay the agent's state-changing platform steps (those API calls can succeed without persisting, and a stuck agent then retries the endpoint forever).
+
 ## Files
 
 | File | Purpose |
