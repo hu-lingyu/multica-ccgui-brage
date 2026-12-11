@@ -916,6 +916,23 @@ def set_sync_watermark(issue_id: str, session: str, last_uuid: str) -> None:
     save_state(state)
 
 
+def session_contains_uuid(session_path: str, uuid: str) -> bool:
+    """Whether a message uuid still exists in the session file. Exports can
+    rewrite the file (re-export after a sync-back); a watermark pointing at
+    a vanished uuid must not silently drop or dump the whole session."""
+    try:
+        for line in Path(session_path).read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("uuid") == uuid:
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def find_import_boundary(session_path: str) -> str | None:
     """uuid of the last message the bridge itself imported (comment entries),
     used as the resume point when no explicit boundary was recorded."""
@@ -965,7 +982,12 @@ def _norm_comment_text(c: dict) -> str:
     content = c.get("content") or c.get("body") or ""
     if isinstance(content, dict):
         content = content.get("text") or str(content)
-    text = re.sub(r"^【[^】]*】\s*", "", str(content).strip())
+    text = str(content).strip()
+    # per-message attribution prefix 【名】 and merge-mode bold label
+    # **【名】** must not defeat the comparison: the same turn posted by a
+    # different sync mode is still the same comment.
+    text = re.sub(r"^\*\*【[^】]*】\*\*\s*", "", text)
+    text = re.sub(r"^【[^】]*】\s*", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -1031,6 +1053,8 @@ def sync_back(issue_id: str, session_path: str, merge: bool = False) -> dict:
     attachments so artifacts produced in the IDE travel back too."""
     entry = sync_watermark(issue_id)
     after = entry.get("last_uuid") if entry and entry.get("session") == session_path else None
+    if after is not None and not session_contains_uuid(session_path, after):
+        after = None  # file was rewritten (re-export); re-derive the boundary
     if after is None:
         after = load_state().get("session_boundaries", {}).get(session_path)
     if after is None:

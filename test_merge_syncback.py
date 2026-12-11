@@ -82,5 +82,58 @@ check("merge: second turn carries both references",
 check("merge: scaffold message dropped entirely",
       all("No response requested" not in c["body"] for c in captured))
 
+# --- dedup: a turn already on the issue is never re-posted ----------------
+captured.clear()
+real_fetch_comments = companion.fetch_comments
+companion.fetch_comments = lambda *a, **k: [
+    {"content": "帮我看看 @" + str(plan) + " 这个方案"},
+    {"content": "方案可行，注意第二节"},
+]
+companion.sync_back("issue-1", str(path), merge=True)
+companion.fetch_comments = real_fetch_comments
+check("dedup: turn already on issue is skipped, only new turn posts",
+      len(captured) == 1 and "再改改" in captured[0]["body"]
+      and "帮我看看" not in captured[0]["body"]
+      and "方案可行" not in captured[0]["body"],
+      f"got {len(captured)} | " + captured[0]["body"][:60])
+check("dedup: merge-mode bold label does not defeat comparison",
+      companion._norm_comment_text({"content": "**【测试智能体】**\n方案可行，注意第二节"}) == "方案可行，注意第二节",
+      companion._norm_comment_text({"content": "**【测试智能体】**\n方案可行，注意第二节"}))
+
+# --- re-export: stale watermark falls back to the import boundary ---------
+path2 = tmpdir / "session2.jsonl"
+imported = {"type": "user", "uuid": "c0",
+            "message": {"role": "user",
+                        "content": "[Multica 评论 · member · 2026-12-10T10:00:00Z]\n原本在 M 里的内容"}}
+new_turns = [
+    {"type": "user", "uuid": "n1", "message": {"role": "user", "content": "增量问题一"},
+     "timestamp": "2026-12-10T11:00:00Z"},
+    {"type": "assistant", "uuid": "n2", "message": {"role": "assistant", "content": "增量回答一"},
+     "timestamp": "2026-12-10T11:01:00Z"},
+]
+path2.write_text("\n".join(json.dumps(m) for m in [imported, *new_turns]) + "\n",
+                 encoding="utf-8")
+captured.clear()
+_st = companion.load_state()
+_st.setdefault("sync_watermarks", {})["issue-2"] = {
+    "session": str(path2), "last_uuid": "vanished-in-rewrite"}
+companion.save_state(_st)
+companion.sync_back("issue-2", str(path2), merge=False)
+check("dedup: stale watermark re-derives boundary (imported content skipped)",
+      len(captured) == 2 and "增量问题一" in captured[0]["body"],
+      f"got {len(captured)}")
+check("dedup: imported Multica comment never goes back",
+      all("[Multica 评论" not in c["body"] for c in captured))
+
+captured.clear()
+_st = companion.load_state()
+_st.setdefault("sync_watermarks", {})["issue-2"] = {
+    "session": str(path2), "last_uuid": "n1"}
+companion.save_state(_st)
+companion.sync_back("issue-2", str(path2), merge=False)
+check("dedup: valid watermark resumes after it (incremental only)",
+      len(captured) == 1 and "增量回答一" in captured[0]["body"],
+      f"got {len(captured)}")
+
 print("\n" + ("ALL PASS" if not fails else "FAILURES: " + ", ".join(fails)))
 sys.exit(1 if fails else 0)
