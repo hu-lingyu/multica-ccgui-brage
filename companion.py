@@ -634,17 +634,52 @@ def fetch_comments(cli: str, profile: str, workspace: str, issue_id: str) -> lis
     return data if isinstance(data, list) else data.get("comments", data.get("items", []))
 
 
+def fetch_member_names(cli: str, profile: str, workspace: str) -> dict[str, str]:
+    """Workspace members keyed by user id → display name, so human comments
+    carry their author's name instead of the bare 'member' type."""
+    try:
+        out = run_cli(cli, ["workspace", "member", "list", "--profile", profile,
+                            "--workspace-id", workspace])
+        data = json.loads(out)
+    except Exception:
+        return {}
+    members = data if isinstance(data, list) else (data.get("members") or [])
+    if not isinstance(members, list):
+        return {}
+    names = {}
+    for m in members:
+        if isinstance(m, dict) and m.get("user_id") and m.get("name"):
+            names[str(m["user_id"])] = str(m["name"])
+    return names
+
+
 def comment_lines(cli: str, profile: str, workspace: str, issue_id: str, session: str,
-                  cwd: str, parent: list[str | None]) -> list[str]:
+                  cwd: str, parent: list[str | None],
+                  agent_names: dict[str, dict] | None = None,
+                  member_names: dict[str, str] | None = None,
+                  task_agent_names: dict[str, str] | None = None) -> list[str]:
     """Issue comments become session messages: agent comments render as the
     agent's voice, human comments as user messages. `parent` carries the
     running parentUuid so the comment block chains onto the transcript."""
+    agent_names = agent_names or {}
+    member_names = member_names or {}
+    task_agent_names = task_agent_names or {}
     lines: list[str] = []
     for c in sorted(fetch_comments(cli, profile, workspace, issue_id), key=lambda c: c.get("created_at") or ""):
         content = " ".join(c["content"]) if isinstance(c.get("content"), list) else str(c.get("content") or "")
         if not content.strip():
             continue
-        who = c.get("author_type") or "unknown"
+        atype = c.get("author_type") or "unknown"
+        author_id = str(c.get("author_id") or "")
+        if atype == "agent":
+            # Agent comments carry the runtime user id, not the agent id;
+            # the run that produced the comment links to its agent.
+            who = (task_agent_names.get(str(c.get("source_task_id") or ""))
+                   or str((agent_names.get(author_id) or {}).get("name") or "agent"))
+        elif atype == "member":
+            who = member_names.get(author_id) or "member"
+        else:
+            who = atype
         ts = c.get("created_at")
         body = f"[Multica 评论 · {who} · {ts or ''}]\n\n{content}"
         rec = stamp(
@@ -1500,6 +1535,31 @@ class Handler(BaseHTTPRequestHandler):
         issue = fetch_issue(cli, profile, workspace, issue_id)
         cwd = os.path.abspath(cwd)
 
+        # Instructions are a bonus: a failing agent list must not break the
+        # transcript export itself.
+        try:
+            agents = fetch_agents(cli, profile, workspace)
+        except Exception:
+            agents = {}
+
+        # Map the ids a comment can reference (its source task, the run it
+        # triggered, the run's trigger comment, the run itself) to agent
+        # display names, so agent comments carry the agent's name instead
+        # of a bare "agent".
+        all_runs = sorted(
+            fetch_runs(cli, profile, workspace, issue_id),
+            key=lambda r: r.get("created_at") or "",
+        )
+        task_agent_names: dict[str, str] = {}
+        for run in all_runs:
+            agent = agents.get(str(run.get("agent_id") or ""))
+            name = str((agent or {}).get("name") or "agent")
+            att = run.get("attribution") or {}
+            for ref in (att.get("delegated_from_task_id"),
+                        run.get("trigger_comment_id"), run.get("id")):
+                if ref:
+                    task_agent_names[str(ref)] = name
+
         if run_id:
             messages = fetch_run_messages(cli, profile, workspace, run_id, issue_id)
             task_id = messages[0].get("task_id", run_id) if messages else run_id
@@ -1507,10 +1567,7 @@ class Handler(BaseHTTPRequestHandler):
             run_count = 1
             # work_dir comes from the run record; fall back to no rewrite
             # if the run cannot be found in the issue's run list.
-            runs = [
-                r for r in fetch_runs(cli, profile, workspace, issue_id)
-                if str(r.get("id")) == str(run_id)
-            ]
+            runs = [r for r in all_runs if str(r.get("id")) == str(run_id)]
             if not runs:
                 runs = [{"id": run_id, "agent_id": None, "work_dir": ""}]
             path_map = [(runs[0].get("work_dir") or "", cwd)]
@@ -1518,10 +1575,7 @@ class Handler(BaseHTTPRequestHandler):
             # Merged mode: one session carrying the selected runs of this
             # issue, chronological across runs (earliest selected run first).
             run_ids_arg = body.get("run_ids")
-            runs = sorted(
-                fetch_runs(cli, profile, workspace, issue_id),
-                key=lambda r: r.get("created_at") or "",
-            )
+            runs = all_runs
             if run_ids_arg is not None:
                 wanted = {str(x) for x in run_ids_arg}
                 runs = [r for r in runs if str(r.get("id")) in wanted]
@@ -1547,12 +1601,7 @@ class Handler(BaseHTTPRequestHandler):
         # Agent platform instructions (their Multica agent definition) are not
         # part of the run transcript; carry them as the session's opening
         # context so a resumed CC GUI session keeps the agent's role/rules.
-        # Instructions are a bonus: a failing agent list must not break the
-        # transcript export itself.
-        try:
-            agents = fetch_agents(cli, profile, workspace)
-        except Exception:
-            agents = {}
+        # agents were fetched above (a failure there degrades to {}).
         blocks: list[str] = []
         seen_agent_ids: set[str] = set()
 
@@ -1608,7 +1657,15 @@ class Handler(BaseHTTPRequestHandler):
         # kept in the run transcript — append them so the session carries
         # the record the user reads in Multica.
         parent_holder: list[str | None] = [lines[-1]["uuid"] if lines else None]
-        comments = comment_lines(cli, profile, workspace, issue_id, session, cwd, parent_holder)
+        # Resolve comment authors to display names (agent name / member name)
+        # so the CC session shows who actually wrote each comment.
+        try:
+            member_names = fetch_member_names(cli, profile, workspace)
+        except Exception:
+            member_names = {}
+        comments = comment_lines(cli, profile, workspace, issue_id, session, cwd, parent_holder,
+                                 agent_names=agents, member_names=member_names,
+                                 task_agent_names=task_agent_names)
         lines.extend(comments)
         out_path = (
             Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
