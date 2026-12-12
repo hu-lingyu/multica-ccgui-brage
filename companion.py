@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import hashlib
+import ipaddress
 import subprocess
 import sys
 import threading
@@ -35,6 +36,10 @@ CLAUDE_VERSION = "2.1.309"
 NAMESPACE = uuid.UUID("a3c2e7b1-4d5b-4f6a-9c8d-2e1f0a9b8c7d")
 HERE = Path(__file__).resolve().parent
 CERT_DIR = HERE / "cert"
+# Local state, kept next to this file; tests repoint these at a scratch dir.
+STATE_FILE = HERE / "companion.json"
+EXPORT_HISTORY_FILE = HERE / "export-history.json"
+SYNCBACK_HISTORY_FILE = HERE / "syncback-history.json"
 
 DEFAULT_CLI_CANDIDATES = [
     str(Path.home() / "AppData/Local/Programs/@multicadesktop/resources/app.asar.unpacked/resources/bin/multica.exe"),
@@ -44,6 +49,37 @@ DEFAULT_CLI_CANDIDATES = [
 
 CLI_TIMEOUT = 180  # seconds; a busy daemon must not wedge the server thread
 
+# Browser boundary. The dashboard is same-origin; the Multica issue_panel
+# surface runs in a sandboxed frame and therefore always sends Origin "null".
+# Any other Origin is a page the user merely visited and is refused.
+LOOPBACK_HOST_NAME = "localhost"  # the one accepted host name; any other must be a loopback IP literal
+PLUGIN_SURFACE_PATHS = {
+    "GET": {"/api/runs", "/api/messages"},
+    "POST": {"/api/export"},
+}
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """True for "localhost" or a loopback IP literal, each optionally with a
+    port. Only the text is inspected: a name is never resolved, so a DNS name
+    that merely looks loopback ("127.evil.example") stays refused."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):  # [::1]:8787
+        name, _, rest = host[1:].partition("]")
+        if not name or (rest and not (rest.startswith(":") and rest[1:].isdigit())):
+            return False
+    else:
+        name, sep, port = host.rpartition(":")
+        if not sep:
+            name = host
+        elif not port.isdigit():
+            return False  # a bare IPv6 literal, or "127.0.0.1@evil.example"
+    if name == LOOPBACK_HOST_NAME:
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
 
 def run_cli(cli: str, args: list[str]) -> str:
     cmd = [cli, *args, "--output", "json"]
@@ -1014,7 +1050,7 @@ def session_agent_label(session_path: str) -> str | None:
     except OSError:
         pass
     try:
-        entries = json.loads((HERE / "export-history.json").read_text(encoding="utf-8"))
+        entries = json.loads(EXPORT_HISTORY_FILE.read_text(encoding="utf-8"))
         for e in reversed(entries if isinstance(entries, list) else []):
             if e.get("session_file") == session_path and e.get("agent") and e.get("agent") != "自动":
                 return str(e["agent"])
@@ -1261,21 +1297,20 @@ def current_user_id(profile: str) -> str | None:
 
 
 def load_state() -> dict:
-    state_file = HERE / "companion.json"
-    if state_file.is_file():
+    if STATE_FILE.is_file():
         try:
-            return json.loads(state_file.read_text(encoding="utf-8"))
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
         except Exception:
             pass
     return {}
 
 
 def save_state(state: dict) -> None:
-    (HERE / "companion.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _history_file(kind: str) -> Path:
-    return HERE / ("export-history.json" if kind == "export" else "syncback-history.json")
+    return EXPORT_HISTORY_FILE if kind == "export" else SYNCBACK_HISTORY_FILE
 
 
 def load_history() -> list[dict]:
@@ -1462,21 +1497,53 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quieter logs
         sys.stderr.write("[companion] %s\n" % (fmt % args))
 
+    def _allowed_host(self) -> bool:
+        """DNS rebinding: a foreign page's own name must not resolve to us."""
+        return is_loopback_host(self.headers.get("Host"))
+
+    def _refuse(self) -> bool:
+        """Answer 403 and return True unless the caller is the dashboard, a
+        non-browser client, or the plugin panel calling one of its routes."""
+        if not self._allowed_host():
+            self._json(403, {"error": "host refused"}, grant=False)
+            return True
+        origin = self.headers.get("Origin")
+        if not origin:
+            return False  # same-origin GET or a non-browser client
+        # A preflight describes the request to come; its own method is OPTIONS.
+        method = self.headers.get("Access-Control-Request-Method") or self.command
+        # A browser lowercases Origin but sends Host as typed, so compare case-insensitively.
+        same_origin = origin.lower() == "%s://%s" % (getattr(self.server, "scheme", "http"), (self.headers.get("Host") or "").lower())
+        plugin_route = urlparse(self.path).path in PLUGIN_SURFACE_PATHS.get(method, ())
+        if not (same_origin or (origin == "null" and plugin_route)):
+            self._json(403, {"error": "origin refused"}, grant=False)
+            return True
+        return False
+
     def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Never "*": the grant names one origin, and only a request that passed _refuse gets here.
+        origin = self.headers.get("Origin")
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
-    def _json(self, status: int, payload):
+    def _json(self, status: int, payload, grant: bool = True):
+        """grant=False answers a refused caller: no CORS headers, so the browser
+        hides the response from a page that was never allowed to ask."""
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
-        self._cors()
+        if grant:
+            self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self):
+        if self._refuse():
+            return
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -1486,6 +1553,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
         try:
+            if self._refuse():
+                return
             if parsed.path == "/health":
                 self._json(200, {"ok": True})
                 return
@@ -1573,6 +1642,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         try:
+            if self._refuse():
+                return
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
             if parsed.path == "/api/export":
@@ -1838,6 +1909,7 @@ def init_cert() -> int:
 
 def serve(host: str, port: int, use_tls: bool) -> int:
     httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.scheme = "https" if use_tls else "http"  # _refuse compares Origin against it
     if use_tls:
         import ssl
 

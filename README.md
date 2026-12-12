@@ -40,6 +40,7 @@ Multica issue page (browser/desktop)
 | `bundle.zip` | Release plugin package (zip: manifest + ui/main.js) |
 | `validate.py` | Manifest/package constraint checks (mirrors server/pkg/plugincontract rules) |
 | `test_merge_syncback.py` | Offline regression tests for sync-back merge granularity + attachment extraction |
+| `test_http_boundary.py` | Offline tests for the HTTP caller boundary (same-origin dashboard, plugin panel, foreign origins) |
 | `DEPLOY.md` | Deployment guide (for colleagues getting started) |
 
 ## Installation
@@ -82,6 +83,7 @@ The panel's "Session sync-back" tab: posts new messages produced in IDEA back to
 ```bash
 python validate.py          # plugin manifest/package checks
 python test_merge_syncback.py   # offline tests for sync-back merge + attachments
+python test_http_boundary.py    # offline tests for the HTTP caller boundary
 python -m py_compile companion.py
 ```
 

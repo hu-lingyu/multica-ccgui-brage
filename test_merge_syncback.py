@@ -1,7 +1,10 @@
 # Offline test: sync_back grouping (merge vs per-message) + attachment extraction.
 # Monkeypatches network/CLI calls so nothing is posted anywhere.
+import atexit
+import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -12,6 +15,18 @@ import companion
 
 captured = []          # list of dicts: {cmd, body}
 tmpdir = Path(tempfile.mkdtemp())
+atexit.register(shutil.rmtree, tmpdir, ignore_errors=True)
+
+# --- isolation guard ------------------------------------------------------
+# The real local state lives next to companion.py. The test must leave it
+# byte-identical: every store is reached through companion's path names, which
+# the stubs below point at tmpdir.
+REAL_STATE = [HERE / n for n in ("companion.json", "export-history.json", "syncback-history.json")]
+
+def real_state_snapshot() -> list:
+    return [p.read_bytes() if p.is_file() else None for p in REAL_STATE]
+
+state_before = real_state_snapshot()
 
 # --- stubs ---------------------------------------------------------------
 def fake_run_cli(cli, cmd, timeout=120):
@@ -28,8 +43,10 @@ companion.fetch_comments = lambda *a, **k: []
 companion.fetch_issue = lambda *a, **k: {"identifier": "TEST-1", "title": "t"}
 companion.set_sync_watermark = lambda *a, **k: None
 companion.session_agent_label = lambda p: "测试智能体"
-companion.SESSION_STATE_FILE = tmpdir / "state.json"
-companion.SESSION_STATE_FILE.write_text("{}", encoding="utf-8")
+# every store lives in the scratch dir, so the real local state is never touched
+companion.STATE_FILE = tmpdir / "state.json"
+companion.EXPORT_HISTORY_FILE = tmpdir / "export-history.json"
+companion.SYNCBACK_HISTORY_FILE = tmpdir / "syncback-history.json"
 
 # --- session file --------------------------------------------------------
 # referenced files must exist locally to be attached
@@ -168,6 +185,33 @@ check("export: tool pair kept intact",
       and probe_bodies.count('"type": "tool_result"') == 1)
 check("export: agent carried instructions still transmitted",
       "[Multica agent 测试智能体]" in probe_bodies)
+
+# --- the standalone bridge script must apply the same content policy ----------
+# (its build_lines takes no path_map / agent_block)
+spec = importlib.util.spec_from_file_location("multica_bridge", HERE / "bridge" / "multica-claude-bridge.py")
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+def exported_text(lines: list) -> str:
+    """Every text an exported session carries, whatever the content shape."""
+    return "\n".join(
+        json.dumps(rec.get("message", {}).get("content"), ensure_ascii=False) for rec in lines
+    )
+
+
+bridge_lines = bridge.build_lines(probe_msgs, None, "task-1", str(tmpdir), "s1")
+bridge_bodies = exported_text(bridge_lines)
+check("bridge: system-type scaffolding dropped", "你正在 Multica 平台运行" not in bridge_bodies)
+check("bridge: platform directive text dropped", "请按平台规则流转状态" not in bridge_bodies)
+check("bridge: normal narration kept", "仓库检出成功" in bridge_bodies and "分析完成" in bridge_bodies)
+check("bridge: tool pair kept intact",
+      '"type": "tool_use"' in bridge_bodies and '"type": "tool_result"' in bridge_bodies)
+check("bridge: no empty assistant turn is emitted",
+      all(str(rec["message"]["content"]).strip() for rec in bridge_lines if rec["message"].get("role") == "assistant"))
+
+# --- isolation: the real local state files must be untouched ---------------
+state_after = real_state_snapshot()
+check("isolation: real local state files left untouched", state_after == state_before,
+      "changed: " + ", ".join(p.name for p, b, a in zip(REAL_STATE, state_before, state_after) if a != b))
 
 print("\n" + ("ALL PASS" if not fails else "FAILURES: " + ", ".join(fails)))
 sys.exit(1 if fails else 0)

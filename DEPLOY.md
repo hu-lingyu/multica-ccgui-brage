@@ -30,7 +30,7 @@ Multica CLI ──► Multica daemon / API
 | 项 | 要求 | 说明 |
 | --- | --- | --- |
 | 操作系统 | **Windows 10/11（实测平台）** | 见 §5「平台适配」：Linux/macOS 未实测，但有多处自动回退 |
-| Python | **3.10+** | 代码使用 `str \| None` 等新语法；仅用标准库，无需 pip install |
+| Python | **3.8+** | 仅用标准库，无需 pip install；全部脚本与测试已在 3.8.20 上实跑通过 |
 | Multica Desktop | 已安装并登录 | 提供 `multica.exe` CLI 与 `~/.multica/profiles` |
 | multica CLI | 在 PATH 或默认安装位置 | 见 §4.1；也可用 `MULTICA_CLI_PATH` 指定 |
 | openssl | 仅 HTTPS 模式需要 | 用于生成自签证书；`python companion.py init` 会自动调用 |
@@ -109,7 +109,7 @@ python companion.py init          # 生成/安装证书
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--host` | `127.0.0.1` | 绑定地址；**保持 127.0.0.1**，不要绑 0.0.0.0（服务无任何鉴权） |
+| `--host` | `127.0.0.1` | 绑定地址；**保持 127.0.0.1**，不要绑 0.0.0.0（服务无鉴权，见 §6） |
 | `--port` | `8787` | 端口；被占用时换一个，浏览器地址同步改 |
 | `--https` | 关 | 启用 HTTPS（插件 surface 需要；证书须先 `init`） |
 
@@ -119,6 +119,8 @@ python companion.py init          # 生成/安装证书
   `timed out after 180s`，可调小让面板更快报错。
 - `CLAUDE_VERSION = "2.1.309"`：导出会话文件的 Claude Code 版本标记。
 - `DEFAULT_CLI_CANDIDATES`：CLI 候选路径列表（`MULTICA_CLI_PATH` 优先级更高）。
+- `LOOPBACK_HOST_NAME`、`PLUGIN_SURFACE_PATHS`：HTTP 边界（见 §6）。前者是唯一放行的 `Host`
+  名字（其余只放行回环 IP 字面量，见 `is_loopback_host`），后者是插件面板（`Origin: null`）可调的接口。
 
 ## 5. 平台适配说明（重要）
 
@@ -137,7 +139,12 @@ python companion.py init          # 生成/安装证书
 
 ## 6. 数据与隐私
 
-- 服务仅监听本机回环地址，无鉴权——**不要把 `--host` 改成 `0.0.0.0`**。
+- 服务无鉴权，但只接受三类调用方；其余一律 403：本地面板（同源）、非浏览器客户端
+  （不带 `Origin`，如 curl）、Multica 插件面板（沙箱框架，`Origin: null`，且仅限
+  `GET /api/runs`、`GET /api/messages`、`POST /api/export`）。你随便打开的任何网页都
+  调不到 `/api/export`、`/api/syncback`。`Host` 不是回环名（`localhost` 或回环 IP 字面量，
+  如 `127.0.0.1`、`[::1]`）的请求同样 403，用于挡 DNS 重绑定——所以**不要把 `--host` 改成
+  `0.0.0.0`**，那样别的机器虽然连得上端口，请求也会因 Host 检查被拒。
 - 运行状态（导出水位线等）存于仓库目录 `companion.json`（已 gitignore）。
 - 导出文件写入 `~/.claude/projects/<编码 cwd>/<session>.jsonl`，
   即 Claude Code 自己的会话目录，续聊时 Claude Code 直接读取。

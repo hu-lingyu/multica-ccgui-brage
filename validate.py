@@ -82,6 +82,14 @@ with zipfile.ZipFile(BUNDLE) as zf:
     declared = {s["entry"] for s in surfaces}
     for entry in declared:
         check(entry in names, f"declared file missing from bundle: {entry}")
+    # A stale bundle publishes old code; every entry must match the worktree byte for byte.
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        source = PLUGIN_DIR / info.filename
+        check(source.is_file(), f"bundle entry has no source file next to validate.py: {info.filename}")
+        if source.is_file():
+            check(zf.read(info) == source.read_bytes(), f"bundle entry is stale (differs from the worktree): {info.filename}")
 
 if errors:
     print("VALIDATION FAILED:")

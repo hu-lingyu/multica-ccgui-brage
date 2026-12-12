@@ -32,6 +32,11 @@ from pathlib import Path
 
 CLAUDE_VERSION = "2.1.309"
 NAMESPACE = uuid.UUID("a3c2e7b1-4d5b-4f6a-9c8d-2e1f0a9b8c7d")
+# Platform scaffolding is not page content; kept identical to companion.py.
+PLATFORM_SCAFFOLD_RE = re.compile(
+    r"^(?:\[Multica(?:\]|\s平台|\s任务工单)|你正在\s*Multica|系统提示[:：]|You are running on Multica)",
+    re.IGNORECASE,
+)
 
 DEFAULT_CLI_CANDIDATES = [
     str(Path.home() / "AppData/Local/Programs/@multicadesktop/resources/app.asar.unpacked/resources/bin/multica.exe"),
@@ -159,6 +164,14 @@ def issue_context_prompt(issue: dict) -> str:
     return "\n".join(parts)
 
 
+def is_platform_scaffold(m: dict) -> bool:
+    if m.get("type") == "system":
+        return True
+    if m.get("type") == "text":
+        return bool(PLATFORM_SCAFFOLD_RE.search(str(m.get("text") or "").lstrip()[:200]))
+    return False
+
+
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str) -> list[dict]:
     """Transform Multica TaskMessagePayload records into Claude Code JSONL lines."""
     lines: list[dict] = []
@@ -221,6 +234,8 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
         pending_text = []
 
     for m in messages:
+        if is_platform_scaffold(m):
+            continue
         ts = m.get("created_at") or ""
         mtype = m.get("type")
         if mtype == "tool_use":
@@ -274,7 +289,11 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
                 )
             )
         elif mtype == "text":
-            pending_text.append(m.get("content") or "")
+            # Run transcripts carry assistant narration under "text"; "content"
+            # is accepted as well for other payload shapes.
+            piece = str(m.get("text") or m.get("content") or "").strip()
+            if piece:
+                pending_text.append(piece)
         elif mtype == "error":
             flush_text()
             emit(

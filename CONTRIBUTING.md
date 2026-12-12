@@ -13,6 +13,7 @@ Thanks for helping improve MCB! This guide gets you set up quickly.
 ```bash
 python validate.py              # plugin manifest + bundle contract checks
 python test_merge_syncback.py   # offline regression for sync-back merge + attachments
+python test_http_boundary.py    # offline tests for the HTTP caller boundary
 python -m py_compile companion.py
 ```
 

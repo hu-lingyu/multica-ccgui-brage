@@ -40,6 +40,7 @@ Multica issue 页（浏览器/桌面端）
 | `bundle.zip` | 发布用插件包（zip，含清单 + ui/main.js） |
 | `validate.py` | 清单/包约束校验（镜像 server/pkg/plugincontract 规则） |
 | `test_merge_syncback.py` | 回写合并粒度 + 附件提取的离线回归测试 |
+| `test_http_boundary.py` | HTTP 调用方边界（同源面板 / 插件面板 / 外来 Origin）的离线测试 |
 | `DEPLOY.md` | 部署文档（同事上手用） |
 
 ## 安装
@@ -82,6 +83,7 @@ python companion.py serve
 ```bash
 python validate.py          # 插件清单/包校验
 python test_merge_syncback.py   # 回写合并 + 附件离线测试
+python test_http_boundary.py    # HTTP 调用方边界离线测试
 python -m py_compile companion.py
 ```
 
