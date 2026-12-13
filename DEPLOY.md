@@ -22,6 +22,9 @@ Multica CLI ──► Multica daemon / API
 ```
 
 - 面板与导出服务同端口（默认 8787），服务只绑定 `127.0.0.1`，不对外网开放。
+- **纯本地使用，走明文 HTTP，不需要 HTTPS、不需要证书。**浏览器直接打开 `http://127.0.0.1:8787/`。
+  `--https` 只给 Multica 插件模式用（插件的 CSP 要求 https），日常不要加——本机浏览器访问
+  自签证书会被重置，报 `ERR_CONNECTION_RESET`（见 §7）。
 - 运行数据全部来自 `multica` CLI 的 JSON 输出，companion 不直连数据库。
 - 面板用 `localStorage` 记忆「上次路径」（键 `bridge.cwds`），刷新/重启不丢。
 
@@ -33,7 +36,7 @@ Multica CLI ──► Multica daemon / API
 | Python | **3.8+** | 仅用标准库，无需 pip install；全部脚本与测试已在 3.8.20 上实跑通过 |
 | Multica Desktop | 已安装并登录 | 提供 `multica.exe` CLI 与 `~/.multica/profiles` |
 | multica CLI | 在 PATH 或默认安装位置 | 见 §4.1；也可用 `MULTICA_CLI_PATH` 指定 |
-| openssl | 仅 HTTPS 模式需要 | 用于生成自签证书；`python companion.py init` 会自动调用 |
+| openssl | 仅插件模式需要 | 用于生成自签证书；`python companion.py init` 会自动调用。纯本地面板不需要 |
 
 验证 CLI 可用：
 
@@ -48,17 +51,24 @@ multica workspace list --output json
 git clone https://github.com/<you>/multica-ccgui-brage.git
 cd multica-ccgui-brage
 
-rem 1) 生成自签证书并信任（仅浏览器插件 surface / HTTPS 需要；纯本地面板可跳过）
-python companion.py init
-
-rem 2) 启动服务（保持窗口开着）
+rem 1) 启动服务（保持窗口开着）——不需要证书，不需要 init
 start-companion.bat
 rem    等价于: python companion.py serve
 rem    启动后终端显示: companion serving http://127.0.0.1:8787
 
-rem 3) 打开面板
+rem 2) 打开面板（注意是 http://，不是 https://）
 start http://127.0.0.1:8787/
 ```
+
+**首次使用**：面板顶部选择 Claude Code 工作目录（会记入 localStorage），
+然后「选择工单」下拉选择要导出的工单；运行列表出现后点「导出」（单运行）
+或勾选若干运行后「合并导出所选运行（N）」。
+
+**打开面板时的注意点**：
+
+- 地址栏必须是 `http://127.0.0.1:8787/`。浏览器若自动补成 `https://` 会连不上——
+  手动把地址改回 `http://`。
+- 只需要本机访问，不需要关闭防火墙、不需要装证书、不需要管理员权限。
 
 **首次使用**：面板顶部选择 Claude Code 工作目录（会记入 localStorage），
 然后「选择工单」下拉选择要导出的工单；运行列表出现后点「导出」（单运行）
@@ -80,7 +90,7 @@ start http://127.0.0.1:8787/
 | `MULTICA_CLI_PATH` | 指定 multica CLI 绝对路径 | CLI 不在 PATH / 非 Windows / 自定义安装位置 |
 | `MULTICA_PROFILE` | 指定 multica profile 名 | 机器上装了多个 Multica 账号/profile |
 | `MULTICA_WORKSPACE_ID` | 指定工作区 UUID | 账号下有多个工作区且 CLI 无法唯一解析 |
-| `OPENSSL` | openssl 可执行文件路径 | openssl 不在 PATH（仅 `init` 用） |
+| `OPENSSL` | openssl 可执行文件路径 | openssl 不在 PATH（仅 `init` 用，纯本地面板不需要） |
 | `MCB_SUMMARY_BASE` | 摘要服务地址，默认 `http://127.0.0.1:3425`（本机 magpie） | 机器上没有 magpie / 中转端口不同 |
 | `MCB_SUMMARY_TOKEN` | 摘要服务令牌，默认 `magpie` | 中转服务要求别的令牌 |
 | `MCB_SUMMARY_MODEL` | 摘要用模型，默认 `deepseek/deepseek-flash[1m]` | 想换更便宜/更强的模型 |
@@ -104,14 +114,14 @@ python companion.py serve
 
 ```bat
 python companion.py serve [--host 127.0.0.1] [--port 8787] [--https]
-python companion.py init          # 生成/安装证书
+python companion.py init          # 生成/安装证书（仅插件模式）
 ```
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--host` | `127.0.0.1` | 绑定地址；**保持 127.0.0.1**，不要绑 0.0.0.0（服务无鉴权，见 §6） |
 | `--port` | `8787` | 端口；被占用时换一个，浏览器地址同步改 |
-| `--https` | 关 | 启用 HTTPS（插件 surface 需要；证书须先 `init`） |
+| `--https` | 关 | **仅插件模式需要**（证书须先 `init`）。纯本地面板不要加，见 §1 |
 
 ### 4.4 代码内常量（改代码才生效，一般不用动）
 
@@ -131,11 +141,14 @@ python companion.py init          # 生成/安装证书
 | --- | --- | --- |
 | CLI 默认路径（AppData） | 候选 1 | 文件不存在自动跳过，走 PATH / `MULTICA_CLI_PATH` |
 | `ctypes.windll.kernel32` 进程存活检测（profile 选择） | 判断 daemon 是否活着 | 调用包在 `try/except` 内，失败即跳过该候选，不影响启动 |
-| `certutil -addstore Root` 证书信任（`init`） | 自动信任自签证书 | 失败仅告警；需手动把 `cert/companion.pem` 加入系统信任 |
+| `certutil -addstore Root` 证书信任（`init`） | 自动信任自签证书 | 失败仅告警；需手动把 `cert/companion.pem` 加入系统信任（仅插件模式涉及） |
 
 **给 Linux/macOS 同事的建议**：先 `set MULTICA_CLI_PATH` 指向 CLI，再跑
 `python companion.py serve`；若 profile 探测有歧义，显式设置 `MULTICA_PROFILE`。
 如遇问题，把 `python companion.py serve` 的报错发回即可定位。
+
+> 注：`start-companion.bat` 是 Windows 批处理；Linux/macOS 直接运行
+> `python3 companion.py serve` 即可，行为相同（同样是明文 HTTP）。
 
 ## 6. 数据与隐私
 
@@ -160,7 +173,9 @@ python companion.py init          # 生成/安装证书
 | `cannot resolve a single workspace` | 多工作区：设置 `MULTICA_WORKSPACE_ID` |
 | `timed out after 180s` | daemon 忙碌/未启动：确认 Multica Desktop 在运行，稍后重试 |
 | 导出成功但 Claude Code 找不到文件 | 导出时改写的是**面板所选路径**；确认所选目录与 Claude Code 实际 cwd 一致 |
-| 证书相关报错（HTTPS） | 先跑 `python companion.py init`；`certutil` 失败时手动信任 `cert/companion.pem` |
+| 证书相关报错 | 只会出现在加了 `--https` 的插件模式下：先跑 `python companion.py init`；`certutil` 失败时手动信任 `cert/companion.pem` |
+| 浏览器报 `ERR_CONNECTION_RESET` | 服务以 `--https` 启动了，而浏览器访问的是明文端口（或反之）。纯本地面板去掉 `--https` 重启服务，浏览器用 `http://127.0.0.1:8787/` |
+| 浏览器报 `ERR_SSL_VERSION_OR_CIPHER_MISMATCH` / 「无法提供安全连接」 | 地址用了 `https://`，但服务是明文 HTTP。把地址改成 `http://` |
 | 面板打开是空白/样式错乱 | 确认浏览器直接访问 `http://127.0.0.1:8787/`（不要经由代理） |
 
 ## 8. 更新与维护

@@ -34,7 +34,7 @@ Multica issue page (browser/desktop)
 | --- | --- |
 | `multica.plugin.json` | Plugin manifest (issue_panel surface, scopes: issues:read + net:127.0.0.1) |
 | `ui/main.js` | Panel UI: list runs, browse messages, export button |
-| `companion.py` | Local companion service: reads CLI data + generates JSONL (HTTPS, 127.0.0.1:8787) |
+| `companion.py` | Local companion service: reads CLI data + generates JSONL (loopback: 127.0.0.1:8787; plain HTTP by default — no cert needed. TLS via `--https` is for plugin mode only) |
 | `dashboard.html` | Pure local panel (open in browser, no plugin system needed) |
 | `bridge/multica-claude-bridge.py` | Command-line bridge script (single-run export) |
 | `bundle.zip` | Release plugin package (zip: manifest + ui/main.js) |
@@ -53,18 +53,25 @@ python companion.py serve
 
 Open `http://127.0.0.1:8787` in a browser (consider making it start on boot). HTTPS is only needed for plugin mode; you can skip the `init` step.
 
+This mode is plain HTTP on loopback — no certificate, no `init`, no admin rights. On Windows, `start-companion.bat` starts it the same way.
+
+> If the browser reports `ERR_CONNECTION_RESET` or `ERR_SSL_VERSION_OR_CIPHER_MISMATCH`, the URL scheme and the server's mode disagree. For the local panel the server must run **without** `--https` and the address must be `http://` (some browsers auto-upgrade typed addresses to `https://` — fix the address bar).
+
 ### Option 2: integrate into the Multica page (requires the server's plugin system)
+
+Plugin mode runs the companion behind TLS, because the plugin's CSP requires `https`. That is the only mode that needs a certificate.
 
 1. **Certificate** (once):
    ```
    python companion.py init
    ```
-   Generates a self-signed certificate and installs it into the current user's Root store (for the panel's HTTPS; not needed for the local panel).
+   Generates a self-signed certificate and installs it into the current user's Root store (for plugin mode's HTTPS; not needed for the local panel).
 
-2. **Start the service** (keep it running):
+2. **Start the service** (keep it running), with TLS:
    ```
-   python companion.py serve
+   python companion.py serve --https
    ```
+   The plugin surface then reaches it at `https://127.0.0.1:8787`.
 
 3. **Install the plugin**: Multica workspace → Plugins → upload `bundle.zip` (or point at this directory as a local dev channel), grant scopes (issues:read, net:127.0.0.1), enable. In the plugin config, set "Project path" = the project directory IDEA opens (e.g. `C:\dev\your-project`).
 

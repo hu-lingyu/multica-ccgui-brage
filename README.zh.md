@@ -34,7 +34,7 @@ Multica issue 页（浏览器/桌面端）
 | --- | --- |
 | `multica.plugin.json` | 插件清单（issue_panel surface，scopes: issues:read + net:127.0.0.1） |
 | `ui/main.js` | 面板界面：列运行、浏览消息、导出按钮 |
-| `companion.py` | 本机 companion 服务：读 CLI 数据 + 生成 JSONL（HTTPS，127.0.0.1:8787） |
+| `companion.py` | 本机 companion 服务：读 CLI 数据 + 生成 JSONL（回环 127.0.0.1:8787；默认明文 HTTP，不需要证书。`--https` 仅插件模式用） |
 | `dashboard.html` | 纯本地面板（浏览器打开即用，无需插件系统） |
 | `bridge/multica-claude-bridge.py` | 命令行桥接脚本（单 run 导出） |
 | `bundle.zip` | 发布用插件包（zip，含清单 + ui/main.js） |
@@ -53,18 +53,25 @@ python companion.py serve
 
 浏览器打开 `http://127.0.0.1:8787` 即可（建议做成开机自启）。需要 HTTPS 仅在插件模式才用得上，`init` 步骤可跳过。
 
+这个模式是回环地址上的明文 HTTP——不需要证书、不需要 `init`、不需要管理员权限。Windows 下双击 `start-companion.bat` 就是这么启动的。
+
+> 浏览器若报 `ERR_CONNECTION_RESET` 或 `ERR_SSL_VERSION_OR_CIPHER_MISMATCH`，是地址的协议和服务的模式对不上。纯本地面板：服务**不要**加 `--https`，地址用 `http://`（有的浏览器会把输入的地址自动升级成 `https://`，把地址栏改回来即可）。
+
 ### 方案二：集成进 Multica 页面（需要服务器开插件系统）
+
+插件模式下 companion 要以 TLS 运行，因为插件的 CSP 要求 https。只有这个模式需要证书。
 
 1. **证书**（只需一次）：
    ```
    python companion.py init
    ```
-   生成自签证书并安装到当前用户 Root 存储（面板 HTTPS 用；纯本地面板不需要）
+   生成自签证书并安装到当前用户 Root 存储（插件模式的 HTTPS 用；纯本地面板不需要）
 
-2. **启动服务**（保持常驻）：
+2. **启动服务**（保持常驻），带 TLS：
    ```
-   python companion.py serve
+   python companion.py serve --https
    ```
+   插件 surface 通过 `https://127.0.0.1:8787` 访问。
 
 3. **安装插件**：Multica 工作区 → 插件 → 上传 `bundle.zip`（或指向本目录的本地开发通道），授权 scopes（issues:read、net:127.0.0.1），启用。插件配置里填「项目路径」= IDEA 打开的工程目录（如 `C:\dev\your-project`）。
 

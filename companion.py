@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """MCB（Multica Claude 会话桥）— 本地 companion 服务。
 
-Multica 插件 surface（浏览器 iframe）无法直接写本机文件，这个服务补上那一半：
-在 127.0.0.1 上跑一个 HTTPS 服务，surface 通过它读取运行/消息并导出 Claude Code
-会话 JSONL 到 ~/.claude/projects/<编码路径>/。
+本地面板（浏览器打开 http://127.0.0.1:8787）和 Multica 插件 surface（浏览器 iframe）
+都无法直接写本机文件，这个服务补上那一半：在 127.0.0.1 上跑一个 HTTP 服务，
+面板/插件通过它读取运行/消息并导出 Claude Code 会话 JSONL 到
+~/.claude/projects/<编码路径>/。
 
 用法:
-  python companion.py init        # 生成本地证书并装入受信根存储（一次）
-  python companion.py serve       # 启动服务（默认 127.0.0.1:8787，--port 可改）
+  python companion.py serve       # 启动服务（明文 HTTP，默认 127.0.0.1:8787，--port 可改）
+  python companion.py init        # 仅插件模式需要：生成本地证书并装入受信根存储（一次）
+  python companion.py serve --https   # 仅插件模式需要（manifest 的 CSP 要求 https）
 
-插件 surface 访问 https://127.0.0.1:8787（manifest 的 net:127.0.0.1 scope 由此而来）。
-仅 stdlib + openssl（init）。multica CLI 需在 PATH 或 Desktop 安装目录下。
+默认就是纯本地面板要用的明文 HTTP，不需要证书。只有要装 Multica 插件时才走
+init + --https。仅 stdlib（init 另需 openssl）。multica CLI 需在 PATH 或 Desktop 安装目录下。
 """
 
 from __future__ import annotations
@@ -1711,7 +1713,7 @@ def load_run_stats(force: bool = False) -> dict:
     return data
 
 
-# ---- HTTPS server ----
+# ---- HTTP server (TLS is opt-in for plugin mode) ----
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ClaudeBridgeCompanion/1.0"
@@ -2155,10 +2157,15 @@ def serve(host: str, port: int, use_tls: bool) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["init", "serve"], help="init = generate/install cert, serve = run the local panel + API")
+    ap.add_argument("command", choices=["init", "serve"],
+                    help="serve = run the local panel + API (plain HTTP); "
+                         "init = generate/install the cert that only plugin mode (--https) needs")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
-    ap.add_argument("--https", action="store_true", help="wrap the listener in TLS (needed for the plugin mode's CSP)")
+    ap.add_argument("--https", action="store_true",
+                    help="wrap the listener in TLS. Plugin mode only: the plugin CSP requires "
+                         "https. Do not use for the local panel (self-signed certs can be "
+                         "reset by the browser with ERR_CONNECTION_RESET)")
     args = ap.parse_args()
     if args.command == "init":
         return init_cert()
