@@ -997,7 +997,15 @@ def scan_sessions(limit: int = 60) -> list[dict]:
     issue whose project cwd the session runs in."""
     cwd_map = cwd_issue_map()
     items: list[dict] = []
-    for path in sorted(sessions_root().glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
+    # stat() inside sorted(): a session file deleted by Claude Code between
+    # glob and sort raises; treat a vanished file as oldest.
+    def _mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    for path in sorted(sessions_root().glob("*/*.jsonl"), key=_mtime, reverse=True):
         if len(items) >= limit:
             break
         try:
@@ -1039,7 +1047,7 @@ def scan_sessions(limit: int = 60) -> list[dict]:
             "path": str(path),
             "project": path.parent.name,
             "session": path.stem,
-            "mtime": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            "mtime": datetime.fromtimestamp(_mtime(path), timezone.utc)
             .strftime("%Y-%m-%d %H:%M"),
             "issue_hint": hint,
             "issue_title": title,
@@ -1541,15 +1549,19 @@ def load_history() -> list[dict]:
 def append_history(entry: dict) -> None:
     kind = entry.get("kind") or "export"
     f = _history_file(kind)
-    try:
-        items = json.loads(f.read_text(encoding="utf-8"))
-        if not isinstance(items, list):
+    with STATE_LOCK:
+        try:
+            items = json.loads(f.read_text(encoding="utf-8"))
+            if not isinstance(items, list):
+                items = []
+        except Exception:
             items = []
-    except Exception:
-        items = []
-    items.append(entry)
-    # Keep each store bounded; newest-first display happens client-side.
-    f.write_text(json.dumps(items[-500:], ensure_ascii=False, indent=2), encoding="utf-8")
+        items.append(entry)
+        # Keep each store bounded; newest-first display happens client-side.
+        # write-temp + replace so a crash mid-write never truncates the store.
+        tmp = f.with_suffix(f.suffix + ".tmp")
+        tmp.write_text(json.dumps(items[-500:], ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, f)
 
 
 def fetch_run_messages(cli: str, profile: str, workspace: str, run_id: str, issue_id: str | None) -> list[dict]:
