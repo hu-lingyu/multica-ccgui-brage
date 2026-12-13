@@ -77,10 +77,10 @@ multica issue runs <issue-id-or-key> --output json
 
 ## 输出与会话定位
 
-脚本成功时打印：
+脚本成功时打印（`records` 为 JSONL 行数：1 行工单 + 工具调用/结果各 1 行 + 若干行叙述）：
 
 ```
-wrote 104 messages -> C:\Users\<你>\.claude\projects\C--dev-your-project\<session>.jsonl
+wrote 4 records -> C:\Users\<你>\.claude\projects\C--dev-your-project\<session>.jsonl
 session id: 82f9f21a-7cb2-5af7-9d22-e78f6f66dd73
 to resume: cd /d C:\dev\your-project && claude --resume 82f9f21a-7cb2-5af7-9d22-e78f6f66dd73
 ```
@@ -127,6 +127,6 @@ multica issue comment add <issue-id> --body "已在 IDE 侧完成 X 改造：...
 
 ## 验证记录
 
-- 实测：某 issue 的 run（103 条消息：46 tool_use / 46 tool_result / 11 text）→ 导出 104 行 JSONL，parentUuid 链 0 断裂，tool_use_id 全部配对
-- `claude --resume` 成功加载完整上下文并回复（端到端通过）
+- 导出格式：一个 run 的全部工具调用合并进 1 条 assistant 记录，全部工具结果合并进紧随其后的 1 条 user 记录（结果按调用顺序排列）；CC GUI 按 user 记录分页，这样工具往来不占轮次，会话开头的工单不会被挤出首页。尚未返回结果的调用补一条 `is_error` 的占位结果，保证会话可 resume
+- 实测（格式调整前）：某 issue 的 run（103 条消息：46 tool_use / 46 tool_result / 11 text）→ 导出 104 行 JSONL，parentUuid 链 0 断裂，tool_use_id 全部配对；`claude --resume` 成功加载完整上下文并回复（端到端通过）
 - 注意 cwd 编码是**逐字符**替换（`D:\` → `D--`），与 Claude Code 原生行为一致；不要折叠连续分隔符

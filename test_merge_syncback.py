@@ -166,7 +166,8 @@ probe_msgs = [
 ]
 probe_lines = companion.build_lines(
     probe_msgs, None, "task-1", str(tmpdir), "s1",
-    agent_block="[Multica agent 测试智能体] 平台初始指令：\n遵循 rm-ai-spec-plan。",
+    agent_blocks=[{"text": "[Multica agent 测试智能体] 平台初始指令：\n遵循 rm-ai-spec-plan。",
+                   "at": 0, "created_at": ""}],
 )
 probe_bodies = "\n".join(
     json.dumps(c, ensure_ascii=False)
@@ -187,7 +188,7 @@ check("export: agent carried instructions still transmitted",
       "[Multica agent 测试智能体]" in probe_bodies)
 
 # --- the standalone bridge script must apply the same content policy ----------
-# (its build_lines takes no path_map / agent_block)
+# (its build_lines takes no path_map / agent_blocks)
 spec = importlib.util.spec_from_file_location("multica_bridge", HERE / "bridge" / "multica-claude-bridge.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
@@ -207,6 +208,240 @@ check("bridge: tool pair kept intact",
       '"type": "tool_use"' in bridge_bodies and '"type": "tool_result"' in bridge_bodies)
 check("bridge: no empty assistant turn is emitted",
       all(str(rec["message"]["content"]).strip() for rec in bridge_lines if rec["message"].get("role") == "assistant"))
+
+# --- export layout: a run's tool traffic takes no paging turn per exchange ---
+# CC GUI pages a session by user-typed records (one turn per record), so one
+# record per tool call/result spent a turn on every exchange and pushed the
+# session start out of the first page. Tool traffic now travels as batches: one
+# assistant record of calls, one user record of their results.
+batch_msgs = [
+    {"type": "text", "text": "开场说明", "created_at": "2026-12-10T09:10:00Z"},
+    {"type": "tool_use", "tool": "Bash", "input": {"command": "ls"}, "call_id": "c1",
+     "created_at": "2026-12-10T09:10:01Z"},
+    {"type": "tool_result", "output": "ok", "call_id": "c1",
+     "created_at": "2026-12-10T09:10:02Z"},
+    {"type": "text", "text": "中途发现", "created_at": "2026-12-10T09:10:03Z"},
+    {"type": "tool_use", "tool": "Read", "input": {"file_path": "a.py"}, "call_id": "c2",
+     "created_at": "2026-12-10T09:10:04Z"},
+    {"type": "tool_use", "tool": "Grep", "input": {"pattern": "x"}, "call_id": "c3",
+     "created_at": "2026-12-10T09:10:05Z"},
+    {"type": "tool_result", "output": "3", "call_id": "c3",
+     "created_at": "2026-12-10T09:10:06Z"},
+    {"type": "tool_result", "output": "2", "call_id": "c2",
+     "created_at": "2026-12-10T09:10:07Z"},
+    {"type": "error", "content": "工具超时", "created_at": "2026-12-10T09:10:08Z"},
+    {"type": "tool_use", "tool": "Bash", "input": {"command": "true"}, "call_id": "c4",
+     "created_at": "2026-12-10T09:10:09Z"},
+    {"type": "tool_result", "output": "孤儿结果", "call_id": "c-missing",
+     "created_at": "2026-12-10T09:10:10Z"},
+]
+
+
+def block_ids(rec: dict, kind: str) -> list:
+    return [b.get("id" if kind == "tool_use" else "tool_use_id")
+            for b in rec["message"]["content"] if b.get("type") == kind]
+
+
+def layout(lines: list) -> str:
+    """Role and blocks of every record, e.g. `A[text] A[c1,c2] U[c1,c2]`."""
+    return " ".join(
+        ("U" if rec["type"] == "user" else "A")
+        + "[" + ",".join(b.get("id") or b.get("tool_use_id") or b.get("type")
+                         for b in rec["message"]["content"]) + "]"
+        for rec in lines)
+
+
+def pairing_faults(lines: list) -> list:
+    """Every call record must be answered by exactly the record after it."""
+    faults = []
+    for i, rec in enumerate(lines):
+        calls = block_ids(rec, "tool_use")
+        nxt = lines[i + 1] if i + 1 < len(lines) else {}
+        results = block_ids(nxt, "tool_result") if nxt.get("type") == "user" else []
+        if calls != results:
+            faults.append(f"record {i}: calls {calls} answered by {results}")
+    return faults
+
+
+def chain_faults(lines: list) -> list:
+    return [f"record {i}: parentUuid {rec['parentUuid']!r} != {lines[i - 1]['uuid']!r}"
+            for i, rec in enumerate(lines) if rec["parentUuid"] != (lines[i - 1]["uuid"] if i else None)]
+
+
+def batch_checks(tag: str, lines: list) -> None:
+    check(tag + ": one paging turn per batch, not one per tool result",
+          sum(1 for rec in lines if rec["type"] == "user") == 3, layout(lines))
+    check(tag + ": every call is answered by the record right after it",
+          not pairing_faults(lines), "; ".join(pairing_faults(lines)))
+    check(tag + ": uuid chain intact", not chain_faults(lines), "; ".join(chain_faults(lines)))
+    check(tag + ": calls and results keep their order, mid-run narration follows the batch",
+          layout(lines) == "A[text] A[c1,c2,c3] U[c1,c2,c3] A[text] U[text] A[c4] U[c4]",
+          layout(lines))
+    check(tag + ": batch records carry the time of their last message",
+          [rec["timestamp"] for rec in lines[1:3]] == ["2026-12-10T09:10:05.000Z", "2026-12-10T09:10:07.000Z"],
+          str([rec["timestamp"] for rec in lines[1:3]]))
+    check(tag + ": result contents and narration are unchanged",
+          [b["content"] for b in lines[2]["message"]["content"]] == ["ok", "2", "3"]
+          and [rec["message"]["content"][0]["text"] for rec in (lines[0], lines[3], lines[4])]
+          == ["开场说明", "中途发现", "[run error] 工具超时"]
+          and lines[1]["message"]["content"][1] == {"type": "tool_use", "id": "c2", "name": "Read",
+                                                    "input": {"file_path": "a.py"}})
+    check(tag + ": a call left unanswered gets an error placeholder result",
+          lines[6]["message"]["content"][0].get("is_error") is True
+          and bool(lines[6]["message"]["content"][0]["content"])
+          and "c-missing" not in layout(lines))
+
+
+batch_lines = companion.build_lines(batch_msgs, None, "task-1", str(tmpdir), "s1")
+batch_checks("batch", batch_lines)
+batch_checks("bridge batch", bridge.build_lines(batch_msgs, None, "task-1", str(tmpdir), "s1"))
+
+batch_path = tmpdir / "batch.jsonl"
+batch_path.write_text("".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in batch_lines),
+                      encoding="utf-8")
+check("batch: sync-back still reads the narration in order",
+      [m["text"] for m in companion.extract_session_messages(str(batch_path))]
+      == ["开场说明", "中途发现", "[run error] 工具超时"])
+
+# --- agent instructions: carried once, at the agent's first invocation --------
+# In Multica an agent's platform instruction is injected when the agent is
+# first brought onto the issue, so the export places it right before the first
+# exported message of that agent's earliest run: never ahead of the ticket, and
+# not again for a later run of the same agent.
+instr_agents = {
+    "L": {"id": "L", "name": "负责人", "instructions": "lead rules"},
+    "O": {"id": "O", "name": "我的智能体", "instructions": "my rules"},
+    "R": {"id": "R", "name": "审阅", "instructions": "review rules"},
+}
+instr_runs = [{"id": run_id, "agent_id": agent_id} for run_id, agent_id in
+              (("lead-1", "L"), ("own-1", "O"), ("review-1", "R"), ("own-2", "O"))]
+
+
+def instr_msgs(*texts: tuple) -> list:
+    """One text message per (task_id, text) pair, a minute apart."""
+    return [{"type": "text", "text": text, "task_id": run_id,
+             "created_at": "2026-12-10T09:%02d:00Z" % i}
+            for i, (run_id, text) in enumerate(texts)]
+
+
+instr_messages = instr_msgs(("lead-1", "负责人初步分析"), ("own-1", "方案一"),
+                            ("review-1", "审阅意见"), ("own-2", "方案二"))
+
+instr_blocks = companion.anchored_agent_blocks(instr_messages, instr_runs, instr_agents)
+check("instructions: one block per agent, however many runs it has",
+      [b["text"].split("]")[0] for b in instr_blocks]
+      == ["[Multica agent 负责人", "[Multica agent 我的智能体", "[Multica agent 审阅"], str(instr_blocks))
+check("instructions: each block is anchored to its agent's first message",
+      [b["at"] for b in instr_blocks] == [0, 1, 2], str([b["at"] for b in instr_blocks]))
+check("instructions: a block is stamped with the time of the message it precedes",
+      [b["created_at"] for b in instr_blocks]
+      == ["2026-12-10T09:00:00Z", "2026-12-10T09:01:00Z", "2026-12-10T09:02:00Z"],
+      str([b["created_at"] for b in instr_blocks]))
+check("instructions: block text keeps its form",
+      len(instr_blocks) == 3 and instr_blocks[1]["text"] == "[Multica agent 我的智能体] 平台初始指令：\nmy rules",
+      str(instr_blocks))
+
+# The lead's analysis is the oldest part of a session and the first to be
+# summarised away; its instruction still belongs ahead of what remains.
+summarised = [{"type": "text", "content": "（早期运行的摘要）", "created_at": "2026-12-10T08:00:00Z"}]
+summarised += instr_messages[1:]
+check("instructions: a run summarised away keeps its place ahead of the summary",
+      [b["at"] for b in companion.anchored_agent_blocks(summarised, instr_runs, instr_agents)] == [0, 1, 2])
+orphan_lead = companion.anchored_agent_blocks(
+    instr_msgs(("own-1", "方案一")),
+    [{"id": "lead-0", "agent_id": "L"}, {"id": "own-1", "agent_id": "O"}], instr_agents)
+check("instructions: a run that left no message still counts as an invocation",
+      [b["at"] for b in orphan_lead] == [0, 0], str(orphan_lead))
+check("instructions: an agent without instructions adds nothing",
+      companion.anchored_agent_blocks(
+          instr_messages[:2], [{"id": "lead-1", "agent_id": "L"}, {"id": "own-1", "agent_id": "GONE"}],
+          {"L": {"id": "L", "name": "负责人", "instructions": "  "}}) == [])
+pinned = companion.anchored_agent_blocks(instr_messages, instr_runs, instr_agents, instr_agents["O"])
+check("instructions: a pinned agent is anchored to its own first run",
+      [b["at"] for b in pinned] == [1], str(pinned))
+pinned = companion.anchored_agent_blocks(instr_messages, instr_runs, instr_agents,
+                                          {"id": "S", "name": "备用", "instructions": "spare rules"})
+check("instructions: a pinned agent that never ran follows the transcript",
+      [b["at"] for b in pinned] == [len(instr_messages)], str(pinned))
+
+
+def marks(lines: list) -> list:
+    """What each record is, e.g. `U:ticket`, `U:instr`, `A:calls`, `A:开场说明`."""
+    tags = []
+    for rec in lines:
+        blocks = rec["message"]["content"]
+        kinds = {b.get("type") for b in blocks}
+        text = blocks[0].get("text", "") if kinds == {"text"} else ""
+        if "tool_use" in kinds:
+            tags.append("A:calls")
+        elif "tool_result" in kinds:
+            tags.append("U:results")
+        else:
+            head = ("instr" if text.startswith("[Multica agent ") else
+                    "ticket" if text.startswith("[Multica issue ") else text[:4])
+            tags.append(("U" if rec["type"] == "user" else "A") + ":" + head)
+    return tags
+
+
+# 甲 opened the run; 乙 was brought in while the run was under way (message 4).
+instr_a = {"text": "[Multica agent 甲] 平台初始指令：\n甲的规则", "at": 0, "created_at": "2026-12-10T09:10:00.000Z"}
+instr_b = {"text": "[Multica agent 乙] 平台初始指令：\n乙的规则", "at": 4, "created_at": "2026-12-10T09:10:04.000Z"}
+ticket = {"identifier": "T-1", "title": "标题", "description": "描述"}
+placed = companion.build_lines(batch_msgs, ticket, "task-1", str(tmpdir), "s1", agent_blocks=[instr_a, instr_b])
+check("placement: the ticket opens the session, the first instruction right after it",
+      marks(placed)[:2] == ["U:ticket", "U:instr"], " ".join(marks(placed)))
+check("placement: an instruction sits right before its anchor, the traffic ahead of it closed",
+      marks(placed) == ["U:ticket", "U:instr", "A:开场说明", "A:calls", "U:results", "A:中途发现",
+                        "U:instr", "A:calls", "U:results", "U:[run", "A:calls", "U:results"],
+      " ".join(marks(placed)))
+check("placement: calls split by an instruction are each answered by the record after them",
+      not pairing_faults(placed) and not chain_faults(placed),
+      "; ".join(pairing_faults(placed) + chain_faults(placed)))
+check("placement: an instruction record carries the time of the message it precedes",
+      [rec["timestamp"] for rec in placed if marks([rec]) == ["U:instr"]]
+      == ["2026-12-10T09:10:00.000Z", "2026-12-10T09:10:04.000Z"],
+      str([rec["timestamp"] for rec in placed]))
+check("placement: results keep their order and contents across a split batch",
+      len(placed) == 12
+      and [b["id"] for b in placed[7]["message"]["content"]] == ["c2", "c3"]
+      and [b["content"] for b in placed[8]["message"]["content"]] == ["2", "3"],
+      " ".join(marks(placed)))
+after = companion.build_lines(batch_msgs, None, "task-1", str(tmpdir), "s1", agent_blocks=[dict(instr_b, at=99)])
+check("placement: an instruction anchored past the transcript follows it",
+      marks(after)[-1] == "U:instr", " ".join(marks(after)))
+scaffold_first = [{"type": "system", "text": "你正在 Multica 平台运行，完成后设置属性",
+                   "task_id": "task-1", "created_at": "2026-12-10T09:09:00Z"}] + batch_msgs
+scaffold_lines = companion.build_lines(scaffold_first, None, "task-1", str(tmpdir), "s1", agent_blocks=[instr_a])
+check("placement: an anchor that is dropped scaffolding still takes its instruction",
+      marks(scaffold_lines)[0] == "U:instr" and "你正在 Multica" not in json.dumps(scaffold_lines, ensure_ascii=False),
+      " ".join(marks(scaffold_lines)))
+
+# --- a re-export carries the Claude Code zone of an existing file as written ---
+# Claude Code opens its zone with bookkeeping records that carry no parentUuid;
+# the link into the bridge's history sits on the first record that has one.
+carry_file = tmpdir / "carry.jsonl"
+carry_rows = [
+    {"type": "user", "uuid": "b-last", "parentUuid": "b-prev", "message": {"role": "user", "content": "x"},
+     "isSidechain": False, "sessionId": "s1", "cwd": str(tmpdir), "timestamp": "", "version": "2.1.309",
+     "gitBranch": "HEAD"},
+    {"type": "atis-latch", "sessionId": "s1"},
+    {"type": "cost-state", "sessionId": "s1"},
+    {"type": "user", "uuid": "cc-u1", "parentUuid": "b-last", "message": {"role": "user", "content": "CC 追问"},
+     "isSidechain": False},
+    {"type": "assistant", "uuid": "cc-a1", "parentUuid": "cc-u1", "message": {"role": "assistant", "content": "ok"},
+     "isSidechain": False},
+]
+carry_file.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in carry_rows), encoding="utf-8")
+carry_out = companion.carried_lines(str(carry_file), "NEW")
+check("carry: bookkeeping records ahead of the link are carried as written",
+      len(carry_out) == 4
+      and carry_out[0] == json.dumps(carry_rows[1], separators=(",", ":")) + "\n"
+      and carry_out[1] == json.dumps(carry_rows[2], separators=(",", ":")) + "\n",
+      " | ".join(c[:60] for c in carry_out))
+check("carry: the link record alone is re-pointed, later records stay as written",
+      json.loads(carry_out[2])["parentUuid"] == "NEW" and json.loads(carry_out[3])["parentUuid"] == "cc-u1"
+      and carry_out[3] == json.dumps(carry_rows[4], separators=(",", ":")) + "\n",
+      " | ".join(c[:60] for c in carry_out))
 
 # --- isolation: the real local state files must be untouched ---------------
 state_after = real_state_snapshot()

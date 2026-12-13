@@ -172,7 +172,7 @@
   function renderExportResult() {
     var result = state.exportResult;
     return el("div", { class: "cb-exported" }, [
-      el("div", { text: "✓ 已导出 " + result.lines + " 条消息" }),
+      el("div", { text: "✓ 已导出 " + result.lines + " 条记录" }),
       el("div", { text: "会话文件: " + result.session_file }),
       el("div", { text: "在 IDEA 打开项目目录后，Claude Code 插件会话列表里即可看到并续聊。" }),
     ]);

@@ -545,9 +545,65 @@ def compress_messages(
     return out, len(middle), 0, 1
 
 
+# A tool call whose result never reached the transcript gets this text as its
+# tool_result, so an exported record of calls is always answered.
+UNANSWERED_TOOL_RESULT = "[no result was recorded for this tool call]"
+
+
+def anchored_agent_blocks(messages: list[dict], runs: list[dict], agents: dict[str, dict],
+                          pinned: dict | None = None) -> list[dict]:
+    """Each carried agent instruction with the transcript index it belongs to.
+
+    Multica injects an agent's instructions when the agent is first brought
+    onto an issue, so a block is anchored to the first message of that agent's
+    earliest run ({"text", "at", "created_at"}); an agent seen again in a later
+    run adds nothing. A message whose run cannot be told (the summary of an
+    older zone) counts as the oldest zone, so a run whose messages were all
+    summarised away still anchors ahead of the summary. `pinned` keeps only
+    that agent's block, at its own first run or, if it never ran on the issue,
+    after the whole transcript.
+    """
+    run_zone = {str(run.get("id")): zone for zone, run in enumerate(runs)}
+    zones = [run_zone.get(str(m.get("task_id") or ""), 0) for m in messages]
+
+    def anchor(zone: int) -> int:
+        return next((i for i, z in enumerate(zones) if z >= zone), len(messages))
+
+    def block(agent: dict, at: int) -> dict | None:
+        text = str(agent.get("instructions") or "").strip()
+        if not text:
+            return None
+        ahead = messages[at] if at < len(messages) else {}
+        return {
+            "text": f"[Multica agent {agent.get('name') or 'agent'}] 平台初始指令：\n{text}",
+            "at": at,
+            "created_at": ahead.get("created_at") or "",
+        }
+
+    if pinned is not None:
+        ran = [
+            zone for zone, run in enumerate(runs)
+            if str(run.get("agent_id") or "") == str(pinned.get("id") or "")
+        ]
+        first = block(pinned, anchor(ran[0]) if ran else len(messages))
+        return [first] if first else []
+
+    blocks: list[dict] = []
+    seen_agent_ids: set[str] = set()
+    for run in runs:
+        agent = agents.get(str(run.get("agent_id") or ""))
+        if not agent or str(agent.get("id") or "") in seen_agent_ids:
+            continue
+        seen_agent_ids.add(str(agent.get("id") or ""))
+        made = block(agent, anchor(run_zone[str(run.get("id"))]))
+        if made:
+            blocks.append(made)
+    return blocks
+
+
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str,
                 path_map: list[tuple[str, str]] | None = None,
-                agent_block: str | None = None) -> list[dict]:
+                agent_blocks: list[dict] | None = None) -> list[dict]:
     """Transform Multica TaskMessagePayload records into Claude Code JSONL lines."""
     lines: list[dict] = []
     parent: str | None = None
@@ -562,23 +618,6 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
         rec["isSidechain"] = False
         lines.append(rec)
         parent = rec["uuid"]
-
-    # The agent's platform instructions (Multica agent definition) are not part
-    # of the run transcript; carry them as the session's opening context so a
-    # resumed CC GUI session keeps the agent's role and rules.
-    if agent_block:
-        emit(
-            stamp(
-                {
-                    "type": "user",
-                    "message": {
-                        "role": "user",
-                        "content": [{"type": "text", "text": agent_block}],
-                    },
-                },
-                "",
-            )
-        )
 
     if issue is not None:
         emit(
@@ -614,70 +653,123 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
         )
         pending_text = []
 
-    for m in messages:
-        if is_platform_scaffold(m):
-            continue  # platform/system scaffolding is not page content
-        ts = m.get("created_at") or ""
-        mtype = m.get("type")
-        if mtype == "tool_use":
-            flush_text()
-            inp = m.get("input") or {}
-            if not isinstance(inp, dict):
-                inp = {"value": inp}
-            if path_map:
-                inp = rewrite_agent_paths(inp, path_map)
-            call_id = m.get("call_id") or str(uuid.uuid4())
-            emit(
-                stamp(
-                    {
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [
-                                {
-                                    "type": "tool_use",
-                                    "id": call_id,
-                                    "name": m.get("tool") or "unknown",
-                                    "input": inp,
-                                }
-                            ],
-                        },
-                    },
-                    ts,
-                )
-            )
-        elif mtype == "tool_result":
-            flush_text()
-            out = m.get("output")
-            if not isinstance(out, str):
-                out = json.dumps(out, ensure_ascii=False) if out is not None else ""
-            if m.get("output_truncated") is True:
-                out += "\n[output truncated by Multica]"
+    # A run segment's tool traffic travels as one batch: every call in a single
+    # assistant record, every result in the user record right after it. CC GUI
+    # pages a session by user-typed records, so one record per exchange spent a
+    # paging turn on every tool call and pushed the session start out of view.
+    calls: list[dict] = []
+    results: dict[str, dict] = {}
+    unanswered: set[str] = set()
+    last_call_ts = ""
+    last_result_ts = ""
+
+    # Agent platform instructions (Multica agent definitions) are not part of
+    # the run transcript. Each one is emitted at its anchor in the transcript,
+    # behind the narration and tool traffic that precede it, so the ticket
+    # stays the session's first record. See anchored_agent_blocks.
+    anchored: dict[int, list[dict]] = {}
+    for block in agent_blocks or []:
+        anchored.setdefault(block["at"], []).append(block)
+
+    def emit_instructions(at: int) -> None:
+        for block in anchored.pop(at, []):
             emit(
                 stamp(
                     {
                         "type": "user",
                         "message": {
                             "role": "user",
-                            "content": [
-                                {
-                                    "type": "tool_result",
-                                    "tool_use_id": m.get("call_id") or "",
-                                    "content": out,
-                                }
-                            ],
+                            "content": [{"type": "text", "text": block["text"]}],
                         },
                     },
-                    ts,
+                    block.get("created_at") or "",
                 )
             )
+
+    def flush_batch() -> None:
+        nonlocal calls, results, unanswered
+        if not calls:
+            return
+        emit(
+            stamp(
+                {"type": "assistant", "message": {"role": "assistant", "content": calls}},
+                last_call_ts,
+            )
+        )
+        # A call that never got its result still needs one: a record of calls is
+        # answered by the record after it, or the session cannot be resumed.
+        answered = [
+            results.get(call["id"])
+            or {
+                "type": "tool_result",
+                "tool_use_id": call["id"],
+                "content": UNANSWERED_TOOL_RESULT,
+                "is_error": True,
+            }
+            for call in calls
+        ]
+        emit(
+            stamp(
+                {"type": "user", "message": {"role": "user", "content": answered}},
+                last_result_ts,
+            )
+        )
+        calls, results, unanswered = [], {}, set()
+
+    for index, m in enumerate(messages):
+        if index in anchored:
+            flush_batch()
+            flush_text()
+            emit_instructions(index)
+        if is_platform_scaffold(m):
+            continue  # platform/system scaffolding is not page content
+        ts = m.get("created_at") or ""
+        mtype = m.get("type")
+        if mtype == "tool_use":
+            if not calls:
+                flush_text()  # narration ahead of a segment's tool traffic keeps its place
+            inp = m.get("input") or {}
+            if not isinstance(inp, dict):
+                inp = {"value": inp}
+            if path_map:
+                inp = rewrite_agent_paths(inp, path_map)
+            call_id = m.get("call_id") or str(uuid.uuid4())
+            calls.append(
+                {
+                    "type": "tool_use",
+                    "id": call_id,
+                    "name": m.get("tool") or "unknown",
+                    "input": inp,
+                }
+            )
+            unanswered.add(call_id)
+            last_call_ts = ts
+        elif mtype == "tool_result":
+            call_id = m.get("call_id") or ""
+            if call_id not in unanswered:
+                continue  # not a call of the open batch: dropped upstream, or already answered
+            out = m.get("output")
+            if not isinstance(out, str):
+                out = json.dumps(out, ensure_ascii=False) if out is not None else ""
+            if m.get("output_truncated") is True:
+                out += "\n[output truncated by Multica]"
+            results[call_id] = {
+                "type": "tool_result",
+                "tool_use_id": call_id,
+                "content": out,
+            }
+            unanswered.discard(call_id)
+            last_result_ts = ts
         elif mtype == "text":
             # Run transcripts carry assistant narration under "text";
-            # "content" is accepted as well for other payload shapes.
+            # "content" is accepted as well for other payload shapes. Narration
+            # written inside a segment waits for the batch to close: a result can
+            # only sit in the record right after the calls.
             piece = str(m.get("text") or m.get("content") or "").strip()
             if piece:
                 pending_text.append(piece)
         elif mtype == "error":
+            flush_batch()
             flush_text()
             emit(
                 stamp(
@@ -692,6 +784,7 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
                 )
             )
         else:
+            flush_batch()
             flush_text()
             emit(
                 stamp(
@@ -706,7 +799,10 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
                 )
             )
 
+    flush_batch()
     flush_text()
+    for at in sorted(anchored):  # an anchor past the transcript: the agent never ran
+        emit_instructions(at)
     return lines
 
 
@@ -740,18 +836,23 @@ def comment_lines(cli: str, profile: str, workspace: str, issue_id: str, session
                   cwd: str, parent: list[str | None],
                   agent_names: dict[str, dict] | None = None,
                   member_names: dict[str, str] | None = None,
-                  task_agent_names: dict[str, str] | None = None) -> list[str]:
+                  task_agent_names: dict[str, str] | None = None,
+                  skip: set[str] | None = None) -> list[dict]:
     """Issue comments become session messages: agent comments render as the
     agent's voice, human comments as user messages. `parent` carries the
-    running parentUuid so the comment block chains onto the transcript."""
+    running parentUuid so the comment block chains onto the transcript.
+    `skip` holds the keys of comments already present as CC records."""
     agent_names = agent_names or {}
     member_names = member_names or {}
     task_agent_names = task_agent_names or {}
+    skip = skip or set()
     lines: list[str] = []
     for c in sorted(fetch_comments(cli, profile, workspace, issue_id), key=lambda c: c.get("created_at") or ""):
         content = " ".join(c["content"]) if isinstance(c.get("content"), list) else str(c.get("content") or "")
         if not content.strip():
             continue
+        if _echo_key(content) in skip:
+            continue  # an echo of this session's own sync-back
         atype = c.get("author_type") or "unknown"
         author_id = str(c.get("author_id") or "")
         if atype == "agent":
@@ -1020,28 +1121,125 @@ def find_import_boundary(session_path: str) -> str | None:
     """uuid of the last message the bridge itself imported (comment entries),
     used as the resume point when no explicit boundary was recorded."""
     last: str | None = None
-    for line in Path(session_path).read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        content = (rec.get("message") or {}).get("content")
-        texts = []
-        if isinstance(content, list):
-            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
-        elif isinstance(content, str):
-            texts = [content]
-        text = " ".join(t for t in texts if t)
-        if text.startswith(COMMENT_MARK):
+    for rec in read_session_records(session_path):
+        if is_comment_record(rec):
             last = rec.get("uuid") or last
     return last
 
 
+def record_text(rec: dict) -> str:
+    """Text blocks of a session record joined; "" when it has none."""
+    content = (rec.get("message") or {}).get("content")
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text") or "") for b in content
+                         if isinstance(b, dict) and b.get("type") == "text")
+    if isinstance(content, str):
+        return content
+    return ""
+
+
+def is_comment_record(rec: dict) -> bool:
+    """Whether a session record is an imported Multica comment."""
+    return record_text(rec).lstrip().startswith(COMMENT_MARK)
+
+
+def read_session_records(session_path: str) -> list[dict]:
+    """Every parseable record of a session file, file order."""
+    out: list[dict] = []
+    try:
+        text = Path(session_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.split("\n"):  # not splitlines(): U+2028 is legal inside a JSON string
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+# Keys of every record the bridge writes (emit() in build_lines and comment_lines).
+BRIDGE_RECORD_KEYS = {"type", "message", "uuid", "timestamp", "parentUuid",
+                      "isSidechain", "sessionId", "cwd", "version", "gitBranch"}
+
+
+def is_bridge_record(rec: dict) -> bool:
+    """Whether a session record was written by the bridge: its records carry
+    exactly BRIDGE_RECORD_KEYS, so nothing Claude Code wrote ever matches."""
+    return rec.get("type") in ("user", "assistant") and set(rec) == BRIDGE_RECORD_KEYS
+
+
+def carried_lines(session_path: str, parent: str | None) -> list[str]:
+    """The Claude Code zone of an existing session file as its original lines,
+    for a re-export to append after the rebuilt history. Claude Code writes
+    compact JSON, so its lines are carried as written; only the first linked
+    record is written anew, with `parent` in place of the uuid it pointed at."""
+    out: list[str] = []
+    try:
+        text = Path(session_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    linked = False
+    for raw in text.split("\n"):  # not splitlines(): U+2028 is legal inside a JSON string
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or is_bridge_record(rec):
+            continue
+        if not linked and "parentUuid" in rec:
+            linked = True
+            rec["parentUuid"] = parent
+            raw = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
+        out.append(raw + "\n")
+    return out
+
+
+def carry_zone(records: list[dict]) -> list[dict]:
+    """The Claude Code zone of an existing export: every record the bridge
+    did not write, in file order. A re-export rebuilds only its own part, so
+    a CC continuation (and Claude Code's bookkeeping around it) survives."""
+    return [rec for rec in records if not is_bridge_record(rec)]
+
+
+def _echo_key(text: str) -> str:
+    """Comparison key of a comment and of the message it echoes: the
+    speaker labels sync-back writes at the start of a line (【名】 or
+    **【名】**) are dropped and whitespace collapsed, so a turn posted in
+    either sync mode compares equal to the message it came from."""
+    text = re.sub(r"(?:^|(?<=\n))\*{0,2}【[^】\n]*】\*{0,2}[ \t]*\n?", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def echo_keys(records: list[dict]) -> set[str]:
+    """Keys of every comment sync_back would post for the Claude Code records
+    of a session: one per message, and one per merge-mode group. A Multica
+    comment with such a key is an echo of this session, not new input."""
+    spoken = [(rec.get("type"), record_text(rec).strip()) for rec in records]
+    spoken = [(kind, text) for kind, text in spoken if kind in ("user", "assistant") and text]
+    keys = {_echo_key(text) for _, text in spoken}
+    groups: list[tuple[str, str]] = []
+    for kind, text in spoken:
+        if kind == "user" or not groups:
+            groups.append([(kind, text)])
+        else:
+            groups[-1].append((kind, text))
+    for group in groups:
+        kept = [text for kind, text in group
+                if not any(p.search(text) for p in SCRUB_PATTERNS)
+                and not (kind == "assistant" and is_process_only(text))]
+        if len(kept) > 1:
+            keys.add(_echo_key("\n\n".join(kept)))
+    return keys
+
+
 def session_agent_label(session_path: str) -> str | None:
-    """Which agent's voice a CC GUI session carries: the seed header records
-    '[Multica agent <name>] 平台初始指令', export history records the pinned
-    agent. Used to attribute assistant turns back to the agent instead of
-    posting every message as the current user."""
+    """Which agent's voice a CC GUI session carries: the carried instruction
+    records '[Multica agent <name>] 平台初始指令', export history records the
+    pinned agent. Used to attribute assistant turns back to the agent instead
+    of posting every message as the current user."""
     try:
         for line in Path(session_path).read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.search(r"\[Multica agent ([^\]]+)\]", line)
@@ -1740,48 +1938,32 @@ class Handler(BaseHTTPRequestHandler):
             messages, EXPORT_BUDGET_CHARS, issue, cache_key
         )
 
-        # Agent platform instructions (their Multica agent definition) are not
-        # part of the run transcript; carry them as the session's opening
-        # context so a resumed CC GUI session keeps the agent's role/rules.
-        # agents were fetched above (a failure there degrades to {}).
-        blocks: list[str] = []
-        seen_agent_ids: set[str] = set()
-
-        def add_agent_block(agent: dict) -> None:
-            text = str(agent.get("instructions") or "").strip()
-            if not text or str(agent.get("id") or "") in seen_agent_ids:
-                return
-            seen_agent_ids.add(str(agent.get("id") or ""))
-            blocks.append(f"[Multica agent {agent.get('name') or 'agent'}] 平台初始指令：\n{text}")
-
-        # Explicit agent override: its instructions are always carried,
+        # Agent platform instructions (their Multica agent definitions) are not
+        # part of the run transcript. Each is carried once, at the point where
+        # its agent first appears: Multica injects them when the agent is
+        # brought onto the issue, not when the ticket arrives. agents were
+        # fetched above (a failure there degrades to {}).
+        # Explicit agent override: only that agent's instructions travel,
         # regardless of which agent executed the runs. Only this user's own
         # agents are selectable, so the dropdown cannot pin someone else's.
+        # Leader agents' analysis runs may sit among the exported runs; their
+        # instructions are the leader's role/rules, not this user's — left out
+        # when an override is pinned. Their analysis output is already in the
+        # transcript.
         override_name = str(body.get("agent_name") or "").strip()
+        pinned: dict | None = None
         if override_name:
             mine = current_user_id(profile)
-            matched = next(
+            pinned = next(
                 (a for a in agents.values()
                  if str(a.get("owner_id") or "") == (mine or "")
                  and str(a.get("name") or "").strip().lower() == override_name.lower()),
                 None,
             )
-            if not matched:
+            if not pinned:
                 self._json(400, {"error": f"未找到智能体：{override_name}"})
                 return
-            add_agent_block(matched)
-        # Leader agents' analysis runs may sit among the exported runs; their
-        # instructions are the leader's role/rules, not this user's — skip them
-        # when an override is pinned so only the chosen agent's instructions
-        # open the session. Their analysis output is already in the transcript.
-        for run in runs:
-            if override_name:
-                break
-            agent = agents.get(str(run.get("agent_id") or ""))
-            if not agent:
-                continue
-            add_agent_block(agent)
-        agent_block = "\n\n".join(blocks)
+        agent_blocks = anchored_agent_blocks(messages, runs, agents, pinned)
         path_map.extend(collect_agent_paths(messages, cwd))
         path_map = [(old, new) for old, new in path_map if old]
         # Tool inputs sometimes quote paths JSON-escaped (doubled or quadrupled
@@ -1790,7 +1972,7 @@ class Handler(BaseHTTPRequestHandler):
         for o, n in list(path_map):
             for times in (2, 4):
                 path_map.append((o.replace("\\", "\\" * times), n.replace("\\", "\\" * times)))
-        lines = build_lines(messages, issue, task_id, cwd, session, path_map, agent_block)
+        lines = build_lines(messages, issue, task_id, cwd, session, path_map, agent_blocks)
         # Chips may reference agent-machine files that never made it to this
         # disk — download the issue's attachments to fill those gaps.
         made = materialize_attachments(cli, profile, workspace, issue_id,
@@ -1799,6 +1981,15 @@ class Handler(BaseHTTPRequestHandler):
         # kept in the run transcript — append them so the session carries
         # the record the user reads in Multica.
         parent_holder: list[str | None] = [lines[-1]["uuid"] if lines else None]
+        out_path = (
+            Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
+        )
+        # A re-export rebuilds this file's own part only. The Claude Code zone
+        # of the existing file — what the IDE continuation wrote — is carried
+        # over as its original lines, and the comments that zone was already
+        # synced back to Multica as are not imported a second time.
+        existing = read_session_records(str(out_path)) if out_path.is_file() else []
+        carried = carry_zone(existing)
         # Resolve comment authors to display names (agent name / member name)
         # so the CC session shows who actually wrote each comment.
         try:
@@ -1807,15 +1998,20 @@ class Handler(BaseHTTPRequestHandler):
             member_names = {}
         comments = comment_lines(cli, profile, workspace, issue_id, session, cwd, parent_holder,
                                  agent_names=agents, member_names=member_names,
-                                 task_agent_names=task_agent_names)
+                                 task_agent_names=task_agent_names, skip=echo_keys(carried))
         lines.extend(comments)
-        out_path = (
-            Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
-        )
+        # Chain the carried zone onto the rebuilt history through its first
+        # linked record: the record it linked to belongs to the previous
+        # export, whose uuids are gone.
+        cc_lines = carried_lines(str(out_path), lines[-1]["uuid"] if lines else None)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with open(out_path, "w", encoding="utf-8", newline="\n") as f:
             for rec in lines:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f.writelines(cc_lines)
+        # `lines` stops at the last rebuilt record on purpose: it is the
+        # boundary sync-back resumes from, so the carried zone is what gets
+        # posted, never the rebuilt comments a second time.
         state = load_state()
         state["cwd"] = cwd
         # Remember where the imported history ends so a later sync-back only

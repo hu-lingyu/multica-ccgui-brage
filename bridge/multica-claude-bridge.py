@@ -172,6 +172,11 @@ def is_platform_scaffold(m: dict) -> bool:
     return False
 
 
+# A tool call whose result never reached the transcript gets this text as its
+# tool_result, so an exported record of calls is always answered.
+UNANSWERED_TOOL_RESULT = "[no result was recorded for this tool call]"
+
+
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str) -> list[dict]:
     """Transform Multica TaskMessagePayload records into Claude Code JSONL lines."""
     lines: list[dict] = []
@@ -233,68 +238,94 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
         )
         pending_text = []
 
+    # A run segment's tool traffic travels as one batch: every call in a single
+    # assistant record, every result in the user record right after it. CC GUI
+    # pages a session by user-typed records, so one record per exchange spent a
+    # paging turn on every tool call and pushed the session start out of view.
+    calls: list[dict] = []
+    results: dict[str, dict] = {}
+    unanswered: set[str] = set()
+    last_call_ts = ""
+    last_result_ts = ""
+
+    def flush_batch() -> None:
+        nonlocal calls, results, unanswered
+        if not calls:
+            return
+        emit(
+            stamp(
+                {"type": "assistant", "message": {"role": "assistant", "content": calls}},
+                last_call_ts,
+            )
+        )
+        # A call that never got its result still needs one: a record of calls is
+        # answered by the record after it, or the session cannot be resumed.
+        answered = [
+            results.get(call["id"])
+            or {
+                "type": "tool_result",
+                "tool_use_id": call["id"],
+                "content": UNANSWERED_TOOL_RESULT,
+                "is_error": True,
+            }
+            for call in calls
+        ]
+        emit(
+            stamp(
+                {"type": "user", "message": {"role": "user", "content": answered}},
+                last_result_ts,
+            )
+        )
+        calls, results, unanswered = [], {}, set()
+
     for m in messages:
         if is_platform_scaffold(m):
             continue
         ts = m.get("created_at") or ""
         mtype = m.get("type")
         if mtype == "tool_use":
-            flush_text()
+            if not calls:
+                flush_text()  # narration ahead of a segment's tool traffic keeps its place
             inp = m.get("input") or {}
             if not isinstance(inp, dict):
                 inp = {"value": inp}
             call_id = m.get("call_id") or str(uuid.uuid4())
-            emit(
-                stamp(
-                    {
-                        "type": "assistant",
-                        "message": {
-                            "role": "assistant",
-                            "content": [
-                                {
-                                    "type": "tool_use",
-                                    "id": call_id,
-                                    "name": m.get("tool") or "unknown",
-                                    "input": inp,
-                                }
-                            ],
-                        },
-                    },
-                    ts,
-                )
+            calls.append(
+                {
+                    "type": "tool_use",
+                    "id": call_id,
+                    "name": m.get("tool") or "unknown",
+                    "input": inp,
+                }
             )
+            unanswered.add(call_id)
+            last_call_ts = ts
         elif mtype == "tool_result":
-            flush_text()
+            call_id = m.get("call_id") or ""
+            if call_id not in unanswered:
+                continue  # not a call of the open batch: dropped upstream, or already answered
             out = m.get("output")
             if not isinstance(out, str):
                 out = json.dumps(out, ensure_ascii=False) if out is not None else ""
             if m.get("output_truncated") is True:
                 out += "\n[output truncated by Multica]"
-            emit(
-                stamp(
-                    {
-                        "type": "user",
-                        "message": {
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "tool_result",
-                                    "tool_use_id": m.get("call_id") or "",
-                                    "content": out,
-                                }
-                            ],
-                        },
-                    },
-                    ts,
-                )
-            )
+            results[call_id] = {
+                "type": "tool_result",
+                "tool_use_id": call_id,
+                "content": out,
+            }
+            unanswered.discard(call_id)
+            last_result_ts = ts
         elif mtype == "text":
             # Run transcripts carry assistant narration under "text"; "content"
-            # is accepted as well for other payload shapes.
+            # is accepted as well for other payload shapes. Narration written
+            # inside a segment waits for the batch to close: a result can only
+            # sit in the record right after the calls.
             piece = str(m.get("text") or m.get("content") or "").strip()
             if piece:
                 pending_text.append(piece)
         elif mtype == "error":
+            flush_batch()
             flush_text()
             emit(
                 stamp(
@@ -309,6 +340,7 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
                 )
             )
         else:
+            flush_batch()
             flush_text()
             emit(
                 stamp(
@@ -323,6 +355,7 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
                 )
             )
 
+    flush_batch()
     flush_text()
     return lines
 
@@ -395,7 +428,7 @@ def main() -> int:
         for rec in lines:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    print(f"wrote {len(lines)} messages -> {out_path}")
+    print(f"wrote {len(lines)} records -> {out_path}")
     print(f"session id: {session}")
     print(f"to resume: cd /d {cwd} && claude --resume {session}")
     print("in IDEA: open the project at the path above; the session appears in Claude Code's session list")

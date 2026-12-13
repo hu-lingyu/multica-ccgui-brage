@@ -34,6 +34,8 @@ def offline(*_args, **_kwargs):
     raise AssertionError("offline test: unexpected CLI call")
 
 
+REAL_SYNC_BACK = companion.sync_back  # the round-trip checks below run the real one
+
 for _name in ("fetch_issues", "fetch_issue", "fetch_agents", "fetch_comments", "load_run_stats", "scan_sessions",
               "sync_back", "append_history", "current_user_id"):
     setattr(companion, _name, offline)
@@ -157,6 +159,182 @@ try:
     for host in ("127.0.0.1:8787", "localhost:8787", "[::1]:8787", "127.0.0.2:8787"):
         st, _, _ = request(port, "GET", "/health", host=host)
         check("Host %s: allowed" % host, st == 200, st)
+
+    # --- export: an agent's instruction sits at that agent's first invocation ---
+    # Everything the export handler fetches is replaced by fixtures, and the
+    # session file goes to a scratch "home" rather than the real ~/.claude.
+    lead = {"id": "L", "name": "负责人", "owner_id": "u-lead", "instructions": "lead rules"}
+    mine = {"id": "O", "name": "我的智能体", "owner_id": "u-me", "instructions": "my rules"}
+    spare = {"id": "S", "name": "备用", "owner_id": "u-me", "instructions": "spare rules"}
+    transcripts = {
+        "r-lead": [{"type": "text", "text": "负责人初步分析", "task_id": "r-lead",
+                    "created_at": "2026-12-10T09:00:10Z"}],
+        "r-own": [
+            {"type": "tool_use", "tool": "Bash", "input": {"command": "ls"}, "call_id": "c1",
+             "task_id": "r-own", "created_at": "2026-12-10T09:05:10Z"},
+            {"type": "tool_result", "output": "ok", "call_id": "c1", "task_id": "r-own",
+             "created_at": "2026-12-10T09:05:11Z"},
+            {"type": "text", "text": "方案完成", "task_id": "r-own", "created_at": "2026-12-10T09:05:12Z"},
+        ],
+    }
+    companion.fetch_issue = lambda *_a, **_k: {"id": "i1", "identifier": "T-1", "title": "标题", "description": "描述"}
+    companion.fetch_agents = lambda *_a, **_k: {a["id"]: a for a in (lead, mine, spare)}
+    companion.fetch_runs = lambda *_a, **_k: [
+        {"id": run_id, "agent_id": agent_id, "work_dir": "", "created_at": created}
+        for run_id, agent_id, created in (("r-lead", "L", "2026-12-10T09:00:00Z"),
+                                          ("r-own", "O", "2026-12-10T09:05:00Z"))]
+    companion.fetch_run_messages = lambda _cli, _profile, _ws, run_id, _issue: [dict(m) for m in transcripts[run_id]]
+    companion.fetch_comments = lambda *_a, **_k: []
+    companion.fetch_member_names = lambda *_a, **_k: {}
+    companion.materialize_attachments = lambda *_a, **_k: []
+    companion.current_user_id = lambda _profile: "u-me"
+    companion.append_history = lambda _entry: None
+    home_dir = tmpdir / "home"
+    home_dir.mkdir()
+    own_home = companion.Path.__dict__.get("home")
+    companion.Path.home = classmethod(lambda cls: cls(str(home_dir)))
+    try:
+        def tags(records):
+            """What each record is, e.g. `ticket`, `instr:<agent>`, `calls`, `assistant:<text>`."""
+            out = []
+            for rec in records:
+                blocks = rec["message"]["content"]
+                kinds = {b.get("type") for b in blocks}
+                text = blocks[0].get("text", "") if kinds == {"text"} else ""
+                if "tool_use" in kinds:
+                    out.append("calls")
+                elif "tool_result" in kinds:
+                    out.append("results")
+                elif text.startswith("[Multica issue "):
+                    out.append("ticket")
+                elif text.startswith("[Multica agent "):
+                    out.append("instr:" + text[len("[Multica agent "):].split("]")[0])
+                else:
+                    out.append(rec["type"] + ":" + text)
+            return out
+
+        def export(body):
+            """POST /api/export; returns (status, response, tags of the session file)."""
+            st, _, data = request(port, "POST", "/api/export", {"Origin": own},
+                                  body=json.dumps(body).encode("utf-8"))
+            return st, data, tags(session_file(body))
+
+        def session_file(body):
+            """Records of the session the body exports to (split on \\n only: U+2028 is text)."""
+            session = companion.session_id_for(body.get("run_id") or "i1")
+            path = (home_dir / ".claude" / "projects" / companion.project_dir_name(str(tmpdir))
+                    / (session + ".jsonl"))
+            text = path.read_text(encoding="utf-8")
+            return [json.loads(line) for line in text.split("\n") if line.strip()]
+
+        merged = {"issue_id": "i1", "cwd": str(tmpdir), "run_ids": ["r-lead", "r-own"]}
+        expected = ["ticket", "instr:负责人", "assistant:负责人初步分析",
+                    "instr:我的智能体", "calls", "results", "assistant:方案完成"]
+        st, data, got = export(merged)
+        check("export: the request succeeds", st == 200 and data.get("ok") is True, (st, data))
+        check("export: the ticket opens the session", got[:1] == ["ticket"], got)
+        check("export: each agent's instruction sits at its first invocation", got == expected, got)
+        st, _, got = export(merged)
+        check("export: exporting the same issue again does not repeat an instruction", got == expected, got)
+        st, _, got = export(dict(merged, agent_name="我的智能体"))
+        check("export: a pinned agent's instruction sits at its own first run",
+              got == ["ticket", "assistant:负责人初步分析", "instr:我的智能体", "calls", "results", "assistant:方案完成"],
+              got)
+        st, _, got = export(dict(merged, agent_name="备用"))
+        check("export: a pinned agent that never ran on the issue follows the transcript",
+              got == ["ticket", "assistant:负责人初步分析", "calls", "results", "assistant:方案完成", "instr:备用"],
+              got)
+        st, _, got = export({"issue_id": "i1", "cwd": str(tmpdir), "run_id": "r-lead"})
+        check("export: a single run carries its agent's instruction ahead of it",
+              got == ["ticket", "instr:负责人", "assistant:负责人初步分析"], got)
+
+        # --- Multica <-> CC round trip: a re-export keeps the CC continuation ---
+        path = (home_dir / ".claude" / "projects" / companion.project_dir_name(str(tmpdir))
+                / (companion.session_id_for("i1") + ".jsonl"))
+        own_run_cli = companion.run_cli
+        posted_cmds = []
+
+        def file_records():
+            return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+        def comment(tag, content):
+            return {"id": "c-" + tag, "author_type": "member", "author_id": "u-me",
+                    "content": content, "created_at": "2026-12-10T09:30:00Z"}
+
+        issue_comments = [comment("web", "网页评论")]  # a comment written on the web page, not a sync-back
+        companion.fetch_comments = lambda *_a, **_k: [dict(c) for c in issue_comments]
+
+        def capture_run_cli(_cli, cmd, timeout=120):
+            """Stands in for `multica issue comment add`; keeps the body file so the test can read it."""
+            posted_cmds.append(Path(cmd[cmd.index("--content-file") + 1]).read_text(encoding="utf-8"))
+            return json.dumps({"id": "c-%d" % len(posted_cmds)})
+
+        def append_cc(uid, rec_type, text):
+            """A record in Claude Code's own shape, chained onto the file's last record."""
+            rec = {"parentUuid": file_records()[-1]["uuid"], "isSidechain": False, "userType": "external",
+                   "cwd": str(tmpdir), "sessionId": companion.session_id_for("i1"), "version": "2.1.309",
+                   "gitBranch": "HEAD", "type": rec_type,
+                   "message": {"role": rec_type, "content": [{"type": "text", "text": text}]},
+                   "uuid": uid, "timestamp": "2026-12-10T10:00:00.000Z"}
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+            return rec
+
+        try:
+            companion.run_cli = capture_run_cli
+            append_cc("cc-u1", "user", "CC 追问")
+            append_cc("cc-a1", "assistant", "CC 回答")
+            cc_lines = path.read_text(encoding="utf-8").splitlines()[-2:]
+            web = "user:[Multica 评论 · member · 2026-12-10T09:30:00Z]\n\n网页评论"
+
+            # sync-back posts the CC turn; both sync modes of it then exist as issue comments
+            # (the assistant label is whatever agent the session carries, so the test uses the real one)
+            result = REAL_SYNC_BACK("i1", str(path))
+            agent = companion.session_agent_label(str(path))
+            check("round trip: sync-back posts the CC turn only",
+                  result.get("posted") == 2
+                  and [b.strip() for b in posted_cmds] == ["CC 追问", "【%s】\nCC 回答" % agent], result)
+            issue_comments.extend([comment("p-u", "CC 追问"), comment("p-a", "【%s】\nCC 回答" % agent),
+                                   comment("merge", "CC 追问\n\n**【%s】**\nCC 回答" % agent)])
+            st, data, got = export(merged)
+            recs = file_records()
+            check("round trip: re-export keeps the CC turn and drops the echoed comments",
+                  st == 200 and got[:len(expected)] == expected and len(got) == len(expected) + 3
+                  and got[len(expected)] == web and got[-2:] == ["user:CC 追问", "assistant:CC 回答"]
+                  and "CC 回答" not in "\n".join(got[len(expected):-2]), got)
+            raw = path.read_text(encoding="utf-8").splitlines()
+            check("round trip: CC records keep their original lines",
+                  raw[-1] == cc_lines[1] and {k: v for k, v in json.loads(raw[-2]).items() if k != "parentUuid"}
+                  == {k: v for k, v in json.loads(cc_lines[0]).items() if k != "parentUuid"},
+                  (raw[-2][:160], cc_lines[0][:160]))
+            check("round trip: the CC turn chains onto the rebuilt history",
+                  recs[-2]["parentUuid"] == recs[-3]["uuid"], (recs[-2]["parentUuid"], recs[-3]["uuid"]))
+            stored = json.loads(companion.STATE_FILE.read_text(encoding="utf-8"))["session_boundaries"]
+            check("round trip: the stored boundary is the last rebuilt record",
+                  stored.get(str(path)) == recs[-3]["uuid"], stored)
+            result = REAL_SYNC_BACK("i1", str(path))
+            check("round trip: syncing again posts nothing", result.get("posted") == 0 and len(posted_cmds) == 2, result)
+            append_cc("cc-u2", "user", "CC 再问")
+            result = REAL_SYNC_BACK("i1", str(path))
+            check("round trip: a later CC turn is the only thing posted",
+                  result.get("posted") == 1 and len(posted_cmds) == 3 and posted_cmds[-1].strip() == "CC 再问", result)
+            st, _, got = export(dict(merged, agent_name="我的智能体"))
+            check("round trip: a pinned re-export keeps the CC turns and the boundary",
+                  st == 200 and got[-3:] == ["user:CC 追问", "assistant:CC 回答", "user:CC 再问"], got)
+            # U+2028 ends a line for str.splitlines() but is legal inside a JSON string
+            append_cc("cc-u3", "user", "第一行 第二行")
+            st, _, _ = export(merged)
+            tail = [json.loads(x) for x in path.read_text(encoding="utf-8").split("\n") if x.strip()]
+            check("round trip: a CC record holding a Unicode line separator survives a re-export",
+                  st == 200 and tail[-1]["uuid"] == "cc-u3"
+                  and companion.record_text(tail[-1]) == "第一行 第二行", [t.get("uuid") for t in tail[-3:]])
+        finally:
+            companion.run_cli = own_run_cli
+    finally:
+        if own_home is None:
+            del companion.Path.home
+        else:
+            companion.Path.home = own_home
 
     # --- the dashboard page itself ---
     st, hd, data = request(port, "GET", "/")
