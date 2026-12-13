@@ -864,7 +864,7 @@ def comment_lines(cli: str, profile: str, workspace: str, issue_id: str, session
             who = member_names.get(author_id) or "member"
         else:
             who = atype
-        ts = c.get("created_at")
+        ts = c.get("created_at") or ""
         body = f"[Multica 评论 · {who} · {ts or ''}]\n\n{content}"
         rec = stamp(
             {"type": "assistant" if who == "agent" else "user",
@@ -1001,7 +1001,7 @@ def scan_sessions(limit: int = 60) -> list[dict]:
         if len(items) >= limit:
             break
         try:
-            head = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()[:10]
+            head = Path(path).read_text(encoding="utf-8", errors="replace").split("\n")[:10]
             first = json.loads(head[0]) if head else {}
         except Exception:
             continue
@@ -1054,7 +1054,9 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
     it is taken."""
     out: list[dict] = []
     started = after_uuid is None
-    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+    # not splitlines(): U+2028 is legal inside a JSON string and would split a
+    # record in two, making the turn unsyncable (same rule as the writer, :1153)
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:
@@ -1095,9 +1097,10 @@ def sync_watermark(issue_id: str) -> dict | None:
 
 
 def set_sync_watermark(issue_id: str, session: str, last_uuid: str) -> None:
-    state = load_state()
-    state.setdefault("sync_watermarks", {})[issue_id] = {"session": session, "last_uuid": last_uuid}
-    save_state(state)
+    with STATE_LOCK:
+        state = load_state()
+        state.setdefault("sync_watermarks", {})[issue_id] = {"session": session, "last_uuid": last_uuid}
+        save_state(state)
 
 
 def session_contains_uuid(session_path: str, uuid: str) -> bool:
@@ -1105,7 +1108,7 @@ def session_contains_uuid(session_path: str, uuid: str) -> bool:
     rewrite the file (re-export after a sync-back); a watermark pointing at
     a vanished uuid must not silently drop or dump the whole session."""
     try:
-        for line in Path(session_path).read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in Path(session_path).read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
@@ -1241,7 +1244,7 @@ def session_agent_label(session_path: str) -> str | None:
     pinned agent. Used to attribute assistant turns back to the agent instead
     of posting every message as the current user."""
     try:
-        for line in Path(session_path).read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in Path(session_path).read_text(encoding="utf-8", errors="replace").split("\n"):
             m = re.search(r"\[Multica agent ([^\]]+)\]", line)
             if m:
                 return m.group(1).strip() or None
@@ -1494,6 +1497,12 @@ def current_user_id(profile: str) -> str | None:
     return None
 
 
+# Handlers run on threads (ThreadingHTTPServer); read-modify-write of the
+# state file must be serialized, or one side's keys (e.g. run titles saved by
+# GET /api/runs) are lost to another's save (export boundaries).
+STATE_LOCK = threading.Lock()
+
+
 def load_state() -> dict:
     if STATE_FILE.is_file():
         try:
@@ -1504,7 +1513,10 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    # write-temp + replace so a crash mid-write never corrupts companion.json
+    tmp = STATE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, STATE_FILE)
 
 
 def _history_file(kind: str) -> Path:
@@ -1810,9 +1822,10 @@ class Handler(BaseHTTPRequestHandler):
                 titles = load_state().get("titles") or {}
                 for run in runs:
                     run["title"] = run_title(run, titles)
-                state = load_state()
-                state["titles"] = titles
-                save_state(state)
+                with STATE_LOCK:
+                    state = load_state()
+                    state["titles"] = titles
+                    save_state(state)
                 self._json(200, {"runs": runs})
                 return
             if parsed.path == "/api/messages":
@@ -2018,7 +2031,8 @@ class Handler(BaseHTTPRequestHandler):
         # carries the genuinely new local conversation, never the imported half.
         if lines:
             state.setdefault("session_boundaries", {})[str(out_path)] = lines[-1]["uuid"]
-        save_state(state)
+        with STATE_LOCK:
+            save_state(state)
         append_history({
             "kind": "export",
             "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

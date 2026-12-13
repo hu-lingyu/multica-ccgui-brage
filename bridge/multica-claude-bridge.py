@@ -161,7 +161,25 @@ def issue_context_prompt(issue: dict) -> str:
         "\n\n---\nThe following is the exported transcript of the Multica agent run on this "
         "issue. Continue the work in this IDE session with full context."
     )
+    parts.append(CC_BOUNDARY_NOTICE)
     return "\n".join(parts)
+
+
+# Emitted in every exported CC session: the continuation runs in Claude Code,
+# not on the Multica agent runtime, so state-changing platform steps (status
+# transitions, property updates, assignments) must not be replayed there — the
+# API returns success without persisting, and a stuck agent then retries the
+# endpoint forever. The Multica side owns state.
+CC_BOUNDARY_NOTICE = """
+
+---
+
+[CC 续聊环境边界]
+本会话由 Multica 导出，在 IDE 的 Claude Code 中续聊。在 CC 中请遵守：
+- 不要调用 Multica API 或 multica CLI 修改工单（状态流转、属性设置、指派等一律不在 CC 中执行）；
+- 平台智能体指令里「完成后设置属性 / 流转状态」等步骤，在 CC 续聊环境中不执行——状态与属性由 Multica 侧处理；
+- 你只需完成分析与产出，结论以评论形式同步回 Multica；如认为工单状态需要变更，在评论中写明建议，由 Multica 侧处理。
+"""
 
 
 def is_platform_scaffold(m: dict) -> bool:
@@ -175,6 +193,15 @@ def is_platform_scaffold(m: dict) -> bool:
 # A tool call whose result never reached the transcript gets this text as its
 # tool_result, so an exported record of calls is always answered.
 UNANSWERED_TOOL_RESULT = "[no result was recorded for this tool call]"
+
+# The exact set of keys the bridge itself writes on every record; a record
+# matching it was written by an earlier export of ours.
+BRIDGE_RECORD_KEYS = {"uuid", "sessionId", "cwd", "gitBranch", "version", "type",
+                      "parentUuid", "isSidechain", "message", "timestamp"}
+
+
+def _is_bridge_shaped(rec: dict) -> bool:
+    return set(rec.keys()) == BRIDGE_RECORD_KEYS
 
 
 def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str) -> list[dict]:
@@ -424,6 +451,31 @@ def main() -> int:
         Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    # A re-export after the user continued the session in Claude Code must not
+    # truncate the file: rebuild our own records, carry the CC zone verbatim.
+    # (Same carry logic as companion.py — kept simpler here: refuse to
+    # overwrite a file holding records we did not write, so no CC turn is
+    # ever silently destroyed.)
+    existing_records: list[dict] = []
+    if out_path.exists():
+        text = out_path.read_text(encoding="utf-8", errors="replace")
+        for line in text.split("\n"):  # not splitlines(): U+2028 is legal in a JSON string
+            if not line.strip():
+                continue
+            try:
+                existing_records.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    foreign = [r for r in existing_records
+               if set(r.keys()) - {"parentUuid", "uuid", "type"} and not _is_bridge_shaped(r)]
+    if foreign:
+        print(
+            "error: session file already holds Claude Code records "
+            f"({len(foreign)} of {len(existing_records)}); re-exporting would drop them. "
+            "Continue in Claude Code, or delete the file to force a fresh export.",
+            file=sys.stderr,
+        )
+        return 1
     with open(out_path, "w", encoding="utf-8", newline="\n") as f:
         for rec in lines:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
