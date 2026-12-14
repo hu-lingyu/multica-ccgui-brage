@@ -146,6 +146,8 @@
     background: rgba(10,14,24,.45); backdrop-filter: blur(2px);
     opacity: 0; transition: opacity .15s;
   }
+  /* Author display beats the UA's [hidden]{display:none}, so re-state it. */
+  .modal-mask[hidden] { display: none; }
   .modal-mask.open { opacity: 1; }
   .modal {
     width: min(420px, calc(100vw - 48px));
