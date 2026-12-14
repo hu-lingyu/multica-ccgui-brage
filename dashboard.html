@@ -411,7 +411,7 @@
       <label class="chk" title="显示没有关联 Multica 工单的会话"><input type="checkbox" id="sessionIncludeRaw"> 包含非桥接导出</label>
       <div class="sync-row">
         <div class="issue-dd grow" id="sessionDd">
-          <input id="sessionDdInput" class="issue-dd-input" placeholder="选择 CC GUI 会话文件…（输入编号、路径或时间搜索）" autocomplete="off">
+          <input id="sessionDdInput" class="issue-dd-input" placeholder="选择 CC GUI 会话文件…（工单号、路径或时间搜索）" autocomplete="off">
           <button type="button" class="issue-clear" id="sessionClear" hidden title="清空">✕</button>
           <div class="issue-dd-menu" id="sessionDdMenu">
             <div class="issue-dd-items" id="sessionDdItems"></div>
@@ -986,7 +986,10 @@
     var list = state.sessions.filter(function (s) {
       if (!state.sessionIncludeRaw && !s.issue_hint && s.path !== state.sessionPath) return false;
       if (!f) return true;
-      return sessionLabel(s).toLowerCase().indexOf(f) !== -1;
+      // 工单号可省略前缀：输入 1053 也命中 GLA-1053。
+      var hay = (sessionLabel(s) + " " + (s.issue_title || "")).toLowerCase();
+      if (hay.indexOf(f) !== -1) return true;
+      return !!(s.issue_hint && s.issue_hint.toLowerCase().split("-").pop().indexOf(f) === 0);
     });
     box.innerHTML = "";
     var ph = document.createElement("div");
