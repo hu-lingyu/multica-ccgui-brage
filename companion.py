@@ -256,6 +256,18 @@ def stamp(rec: dict, ts: str) -> dict:
     return rec
 
 
+def plain_record(rec: dict, parent: str | None, session: str, cwd: str) -> dict:
+    """Finish a record the way build_lines' emit() does, for records written
+    outside build_lines (tail instructions appended after the comments)."""
+    rec["parentUuid"] = parent
+    rec["sessionId"] = session
+    rec["cwd"] = cwd
+    rec["version"] = CLAUDE_VERSION
+    rec["gitBranch"] = "HEAD"
+    rec["isSidechain"] = False
+    return rec
+
+
 # Export content policy: an issue page's visible content (text, images,
 # documents, comments) plus the agent's carried instructions are what a resumed
 # CC session needs. Platform-injected scaffolding (system prompts, runtime
@@ -762,6 +774,8 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
             }
             unanswered.discard(call_id)
             last_result_ts = ts
+        elif mtype == "thinking":
+            continue  # the agent's private reasoning: not conversation content
         elif mtype == "text":
             # Run transcripts carry assistant narration under "text";
             # "content" is accepted as well for other payload shapes. Narration
@@ -1090,6 +1104,10 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
             continue  # our seed header, not a real turn
         if text.startswith("[Multica agent "):
             continue  # the carried agent instructions, not a CC GUI turn
+        if any(p.search(text) for p in SCRUB_PATTERNS):
+            continue  # harness telemetry ([acp-status] …), not conversation
+        if text.startswith("[thinking]") or text.startswith("[error]"):
+            continue  # legacy exports rendered reasoning/errors as [type] text
         out.append({
             "uuid": rec.get("uuid") or "",
             "ts": rec.get("timestamp") or "",
@@ -1178,7 +1196,17 @@ BRIDGE_RECORD_KEYS = {"type", "message", "uuid", "timestamp", "parentUuid",
 
 def is_bridge_record(rec: dict) -> bool:
     """Whether a session record was written by the bridge: its records carry
-    exactly BRIDGE_RECORD_KEYS, so nothing Claude Code wrote ever matches."""
+    exactly BRIDGE_RECORD_KEYS, so nothing Claude Code wrote ever matches.
+    A carried agent-instruction block is excluded: a re-export must keep it
+    (session_has_agent_instruction stops re-injecting it, so dropping it here
+    would erase the instruction from the context entirely)."""
+    if rec.get("type") == "user":
+        content = rec.get("message", {}).get("content")
+        if (isinstance(content, list) and content
+                and isinstance(content[0], dict)
+                and isinstance(content[0].get("text"), str)
+                and content[0]["text"].startswith("[Multica agent ")):
+            return False
     return rec.get("type") in ("user", "assistant") and set(rec) == BRIDGE_RECORD_KEYS
 
 
@@ -1248,6 +1276,22 @@ def echo_keys(records: list[dict]) -> set[str]:
     return keys
 
 
+def session_has_agent_instruction(session_path: str, agent_name: str) -> bool:
+    """Whether a session file already carries the platform instruction of an
+    agent: a previous export wrote it, so the CC context already holds it and
+    a re-export must not inject the same block again."""
+    if not agent_name or not session_path:
+        return False
+    pat = re.compile(r"\[Multica agent " + re.escape(agent_name.strip()) + r"\]")
+    try:
+        for line in Path(session_path).read_text(encoding="utf-8", errors="replace").split("\n"):
+            if pat.search(line):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def session_agent_label(session_path: str) -> str | None:
     """Which agent's voice a CC GUI session carries: the carried instruction
     records '[Multica agent <name>] 平台初始指令', export history records the
@@ -1290,6 +1334,19 @@ SCRUB_PATTERNS = [
     re.compile(r"^No response requested\.?$"),
     re.compile(r"^\[Request interrupted by user\]"),
     re.compile(r"^Base directory for this skill:"),
+    # The coding harness's own status report (ACTIVE SURFACE / CONTEXT
+    # BREAKDOWN / COMPRESSED BLOCKS …): machine telemetry, not conversation.
+    re.compile(r"(?m)^\[acp-status\]"),
+    # Context-compression receipts (📦 [ACP] Compressed …) and inline
+    # compress directives (<compress,…): harness bookkeeping, not conversation.
+    re.compile(r"^📦 \[ACP\] Compressed"),
+    re.compile(r"^<compress,"),
+    # Context-search receipts (🔍 [ACP] Found …): same harness telemetry.
+    re.compile(r"^🔍 \[ACP\]"),
+    # AskUserQuestion answer dumps: the transcript renders them as dozens of
+    # repeated "问题 ID：<id>" lines plus garbled option echoes — export
+    # artifacts, not what the user actually typed.
+    re.compile(r"问题 ID：\s*[0-9a-fA-F]{8}"),
 ]
 
 # Assistant turns that only narrate the agent's own workflow ("I'll go read X
@@ -1335,12 +1392,14 @@ def extract_attachments(text: str) -> list[str]:
     return seen[:ATTACH_MAX]
 
 
-def sync_back(issue_id: str, session_path: str, merge: bool = False) -> dict:
+def sync_back(issue_id: str, session_path: str) -> dict:
     """Post the CC GUI conversation back to the Multica issue as one comment
-    per message (or one comment per user turn when merge=True), so the
-    thread reads like a normal Multica conversation. Only content created
-    after the imported history is carried: the export boundary first, then
-    the last synced watermark, then the last imported comment as a heuristic.
+    per conversation turn — the user's question followed by the agent's
+    replies to it, attributed once with 【名】 at the reply section's first
+    line — so the thread reads like a normal Multica conversation. Only
+    content created after the imported history is carried: the export
+    boundary first, then the last synced watermark, then the last imported
+    comment as a heuristic.
     Messages that came FROM Multica never go back. The watermark advances
     per posted message, so a re-sync resumes at the first unsynced turn
     after a partial failure. Local file references are uploaded as comment
@@ -1371,41 +1430,39 @@ def sync_back(issue_id: str, session_path: str, merge: bool = False) -> dict:
             existing.add(_norm_comment_text(c))
     except Exception:
         pass
-    # Grouping: merge mode packs each user turn + the agent replies that
-    # answer it into one comment; per-message mode keeps one comment each.
+    # Grouping: each user turn + the agent replies that answer it become one
+    # comment.
     groups: list[list[dict]] = []
     for m in messages:
-        if not merge:
-            groups.append([m])          # one comment per message
-        elif m["role"] == "user":
+        if m["role"] == "user" or not groups:
             groups.append([m])          # new turn: user + its replies
-        elif groups:
-            groups[-1].append(m)
         else:
-            groups.append([m])
+            groups[-1].append(m)
     posted = 0
     last_id = None
     try:
         for group in groups:
             parts: list[tuple[str, str]] = []  # (speaker label, text)
             attachments: list[str] = []
+            agent_voiced = False  # 【名】 goes on the reply section's first line only
             for m in group:
                 text = m["text"].strip()
                 if any(p.search(text) for p in SCRUB_PATTERNS):
                     continue  # transcript scaffolding, not conversation
+                if text.startswith("[thinking]") or text.startswith("[error]"):
+                    continue  # legacy exports rendered reasoning/errors as [type] text
                 if m["role"] == "assistant" and is_process_only(text):
                     continue  # workflow narration, no findings for the thread
                 # The CLI posts as the current user; assistant turns are the
-                # exported agent's voice — attribute them in-text so the
-                # thread doesn't read as if the user wrote the agent's
-                # replies. (After the filters above, so scrub patterns see
-                # the raw text.)
+                # exported agent's voice — attribute the turn's reply section
+                # once with 【名】 at its first line, so the comment reads as
+                # one agent answer rather than many user-voiced fragments.
+                # (After the filters above, so scrub patterns see the raw
+                # text.)
                 label = ""
-                if m["role"] == "assistant" and agent_label:
-                    if merge:
-                        label = f"**【{agent_label}】**"
-                    else:
-                        text = f"【{agent_label}】\n{text}"
+                if m["role"] == "assistant" and agent_label and not agent_voiced:
+                    agent_voiced = True
+                    text = f"【{agent_label}】\n{text}"
                 norm = _norm_comment_text({"content": text})
                 if norm in existing:
                     continue  # already on the issue; posting would duplicate it
@@ -1990,7 +2047,24 @@ class Handler(BaseHTTPRequestHandler):
             if not pinned:
                 self._json(400, {"error": f"未找到智能体：{override_name}"})
                 return
+        # The instruction travels only when the CC session does not already
+        # hold it: a previous export to the same session file wrote the block,
+        # and the continuation context still contains it. When it does travel
+        # it goes to the END of the rebuilt zone (after the comments), not at
+        # an early anchor — CC GUI pages by user records, and an early
+        # instruction pushed the recent conversation out of view.
+        out_path = (
+            Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
+        )
         agent_blocks = anchored_agent_blocks(messages, runs, agents, pinned)
+        agent_blocks = [
+            b for b in agent_blocks
+            if not session_has_agent_instruction(
+                str(out_path),
+                (re.match(r"\[Multica agent ([^\]]+)\]", b["text"]).group(1)
+                 if re.match(r"\[Multica agent ([^\]]+)\]", b["text"]) else ""),
+            )
+        ]
         path_map.extend(collect_agent_paths(messages, cwd))
         path_map = [(old, new) for old, new in path_map if old]
         # Tool inputs sometimes quote paths JSON-escaped (doubled or quadrupled
@@ -1999,7 +2073,12 @@ class Handler(BaseHTTPRequestHandler):
         for o, n in list(path_map):
             for times in (2, 4):
                 path_map.append((o.replace("\\", "\\" * times), n.replace("\\", "\\" * times)))
-        lines = build_lines(messages, issue, task_id, cwd, session, path_map, agent_blocks)
+        lines = build_lines(messages, issue, task_id, cwd, session, path_map, None)
+        # Tail instructions: every block this export carries goes AFTER the
+        # comments, as the last records of the rebuilt zone — never ahead of
+        # the transcript, so the ticket stays the session's opening page and
+        # recent traffic is not pushed out of view.
+        tail_blocks = agent_blocks
         # Chips may reference agent-machine files that never made it to this
         # disk — download the issue's attachments to fill those gaps.
         made = materialize_attachments(cli, profile, workspace, issue_id,
@@ -2008,9 +2087,6 @@ class Handler(BaseHTTPRequestHandler):
         # kept in the run transcript — append them so the session carries
         # the record the user reads in Multica.
         parent_holder: list[str | None] = [lines[-1]["uuid"] if lines else None]
-        out_path = (
-            Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"
-        )
         # A re-export rebuilds this file's own part only. The Claude Code zone
         # of the existing file — what the IDE continuation wrote — is carried
         # over as its original lines, and the comments that zone was already
@@ -2027,6 +2103,24 @@ class Handler(BaseHTTPRequestHandler):
                                  agent_names=agents, member_names=member_names,
                                  task_agent_names=task_agent_names, skip=echo_keys(carried))
         lines.extend(comments)
+        for block in tail_blocks:
+            lines.append(
+                plain_record(
+                    stamp(
+                        {
+                            "type": "user",
+                            "message": {
+                                "role": "user",
+                                "content": [{"type": "text", "text": block["text"]}],
+                            },
+                        },
+                        "",
+                    ),
+                    lines[-1]["uuid"] if lines else None,
+                    session,
+                    cwd,
+                )
+            )
         # Chain the carried zone onto the rebuilt history through its first
         # linked record: the record it linked to belongs to the previous
         # export, whose uuids are gone.
@@ -2086,7 +2180,7 @@ class Handler(BaseHTTPRequestHandler):
         if not issue_id:
             self._json(400, {"error": "issue_id required"})
             return
-        result = sync_back(issue_id, session_file, merge=bool(body.get("merge")))
+        result = sync_back(issue_id, session_file)
         self._json(200, result)
 
 

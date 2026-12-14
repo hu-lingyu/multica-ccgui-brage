@@ -222,31 +222,41 @@ try:
         def session_file(body):
             """Records of the session the body exports to (split on \\n only: U+2028 is text)."""
             session = companion.session_id_for(body.get("run_id") or "i1")
-            path = (home_dir / ".claude" / "projects" / companion.project_dir_name(str(tmpdir))
+            path = (home_dir / ".claude" / "projects" / companion.project_dir_name(str(body.get("cwd") or str(tmpdir)))
                     / (session + ".jsonl"))
             text = path.read_text(encoding="utf-8")
             return [json.loads(line) for line in text.split("\n") if line.strip()]
 
         merged = {"issue_id": "i1", "cwd": str(tmpdir), "run_ids": ["r-lead", "r-own"]}
-        expected = ["ticket", "instr:负责人", "assistant:负责人初步分析",
-                    "instr:我的智能体", "calls", "results", "assistant:方案完成"]
+        # Instructions now close the rebuilt zone: ticket + transcript first,
+        # then the agents' instruction blocks as the last records (after the
+        # comments). The first export writes them; a re-export of the same
+        # session file finds them already there and injects nothing again.
+        first = ["ticket", "assistant:负责人初步分析", "calls", "results", "assistant:方案完成",
+                 "instr:负责人", "instr:我的智能体"]
         st, data, got = export(merged)
         check("export: the request succeeds", st == 200 and data.get("ok") is True, (st, data))
         check("export: the ticket opens the session", got[:1] == ["ticket"], got)
-        check("export: each agent's instruction sits at its first invocation", got == expected, got)
+        check("export: instructions close the rebuilt zone, transcript first", got == first, got)
         st, _, got = export(merged)
-        check("export: exporting the same issue again does not repeat an instruction", got == expected, got)
+        check("export: re-export of the same session does not repeat an instruction",
+              got == first, got)
         st, _, got = export(dict(merged, agent_name="我的智能体"))
-        check("export: a pinned agent's instruction sits at its own first run",
-              got == ["ticket", "assistant:负责人初步分析", "instr:我的智能体", "calls", "results", "assistant:方案完成"],
-              got)
-        st, _, got = export(dict(merged, agent_name="备用"))
-        check("export: a pinned agent that never ran on the issue follows the transcript",
+        check("export: a pinned re-export after dedupe adds nothing new", got == first, got)
+        # A fresh session file (different cwd => different project dir) carries
+        # only the pinned agent's block at the end.
+        other_cwd = tmpdir / "pin-cwd"
+        other_cwd.mkdir()
+        st, _, got = export({"issue_id": "i1", "cwd": str(other_cwd), "run_ids": ["r-lead", "r-own"],
+                             "agent_name": "备用"})
+        check("export: a pinned agent that never ran on the issue closes the session",
               got == ["ticket", "assistant:负责人初步分析", "calls", "results", "assistant:方案完成", "instr:备用"],
               got)
-        st, _, got = export({"issue_id": "i1", "cwd": str(tmpdir), "run_id": "r-lead"})
-        check("export: a single run carries its agent's instruction ahead of it",
-              got == ["ticket", "instr:负责人", "assistant:负责人初步分析"], got)
+        single_cwd = tmpdir / "single-cwd"
+        single_cwd.mkdir()
+        st, _, got = export({"issue_id": "i1", "cwd": str(single_cwd), "run_id": "r-lead"})
+        check("export: a single run carries its agent's instruction at the end",
+              got == ["ticket", "assistant:负责人初步分析", "instr:负责人"], got)
 
         # --- Multica <-> CC round trip: a re-export keeps the CC continuation ---
         path = (home_dir / ".claude" / "projects" / companion.project_dir_name(str(tmpdir))
@@ -287,21 +297,25 @@ try:
             cc_lines = path.read_text(encoding="utf-8").splitlines()[-2:]
             web = "user:[Multica 评论 · member · 2026-12-10T09:30:00Z]\n\n网页评论"
 
-            # sync-back posts the CC turn; both sync modes of it then exist as issue comments
-            # (the assistant label is whatever agent the session carries, so the test uses the real one)
+            # sync-back posts the CC turn as one merged comment: user question
+            # plus the labeled reply section (【名】 once, on the reply's first line)
             result = REAL_SYNC_BACK("i1", str(path))
             agent = companion.session_agent_label(str(path))
             check("round trip: sync-back posts the CC turn only",
-                  result.get("posted") == 2
-                  and [b.strip() for b in posted_cmds] == ["CC 追问", "【%s】\nCC 回答" % agent], result)
+                  result.get("posted") == 1
+                  and [b.strip() for b in posted_cmds] == ["CC 追问\n\n【%s】\nCC 回答" % agent], result)
             issue_comments.extend([comment("p-u", "CC 追问"), comment("p-a", "【%s】\nCC 回答" % agent),
                                    comment("merge", "CC 追问\n\n**【%s】**\nCC 回答" % agent)])
             st, data, got = export(merged)
             recs = file_records()
+            # Dedupe: the file already carries both instruction blocks, so this
+            # re-export injects none but keeps the carried ones — order is
+            # transcript, web comment, instructions, CC zone.
             check("round trip: re-export keeps the CC turn and drops the echoed comments",
-                  st == 200 and got[:len(expected)] == expected and len(got) == len(expected) + 3
-                  and got[len(expected)] == web and got[-2:] == ["user:CC 追问", "assistant:CC 回答"]
-                  and "CC 回答" not in "\n".join(got[len(expected):-2]), got)
+                  st == 200 and got[:5] == first[:5] and len(got) == 10
+                  and got[5] == web and got[6:8] == first[5:7]
+                  and got[-2:] == ["user:CC 追问", "assistant:CC 回答"]
+                  and "CC 回答" not in "\n".join(got[8:-2]), got)
             raw = path.read_text(encoding="utf-8").splitlines()
             check("round trip: CC records keep their original lines",
                   raw[-1] == cc_lines[1] and {k: v for k, v in json.loads(raw[-2]).items() if k != "parentUuid"}
@@ -310,14 +324,17 @@ try:
             check("round trip: the CC turn chains onto the rebuilt history",
                   recs[-2]["parentUuid"] == recs[-3]["uuid"], (recs[-2]["parentUuid"], recs[-3]["uuid"]))
             stored = json.loads(companion.STATE_FILE.read_text(encoding="utf-8"))["session_boundaries"]
+            # The rebuilt zone ends at the web comment: the carried instruction
+            # blocks belong to the previous export, so sync-back resumes after
+            # the comment and never re-posts them.
             check("round trip: the stored boundary is the last rebuilt record",
-                  stored.get(str(path)) == recs[-3]["uuid"], stored)
+                  stored.get(str(path)) == recs[5]["uuid"], stored)
             result = REAL_SYNC_BACK("i1", str(path))
-            check("round trip: syncing again posts nothing", result.get("posted") == 0 and len(posted_cmds) == 2, result)
+            check("round trip: syncing again posts nothing", result.get("posted") == 0 and len(posted_cmds) == 1, result)
             append_cc("cc-u2", "user", "CC 再问")
             result = REAL_SYNC_BACK("i1", str(path))
             check("round trip: a later CC turn is the only thing posted",
-                  result.get("posted") == 1 and len(posted_cmds) == 3 and posted_cmds[-1].strip() == "CC 再问", result)
+                  result.get("posted") == 1 and len(posted_cmds) == 2 and posted_cmds[-1].strip() == "CC 再问", result)
             st, _, got = export(dict(merged, agent_name="我的智能体"))
             check("round trip: a pinned re-export keeps the CC turns and the boundary",
                   st == 200 and got[-3:] == ["user:CC 追问", "assistant:CC 回答", "user:CC 再问"], got)

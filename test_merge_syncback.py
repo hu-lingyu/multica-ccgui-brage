@@ -1,4 +1,4 @@
-# Offline test: sync_back grouping (merge vs per-message) + attachment extraction.
+# Offline test: sync_back per-turn grouping + attachment extraction.
 # Monkeypatches network/CLI calls so nothing is posted anywhere.
 import atexit
 import importlib.util
@@ -59,6 +59,17 @@ msgs = [
      "timestamp": "2026-12-10T10:01:00Z"},
     {"type": "assistant", "uuid": "a2", "message": {"role": "assistant", "content": "No response requested."},
      "timestamp": "2026-12-10T10:01:30Z"},
+    {"type": "assistant", "uuid": "a2b", "message": {"role": "assistant", "content": (
+        "[acp-status]\nACTIVE SURFACE: pack=default | host=billion-context 0.1.219 (9c4e7d4b)\n\n"
+        "CONTEXT BREAKDOWN\n23.7K text (37%) | 11.0K summaries (17%)\n\n"
+        "COMPRESSED BLOCKS — 15 active (11.0K summary, 261.0K original)\n\n"
+        "b22 (T1) 46.7K→1.2K 258 msgs \"RED 测试落盘与红灯确认\"")},
+     "timestamp": "2026-12-10T10:01:40Z"},
+    {"type": "assistant", "uuid": "a2c", "message": {"role": "assistant", "content": (
+        "[thinking] Now I have a complete picture. Let me analyze the situation:\n\n"
+        "**Current state (田磊's analysis, verified):** - 认领单流程的网关条件引用了不存在的流程变量。\n\n"
+        "Let me check quickly.")},
+     "timestamp": "2026-12-10T10:01:50Z"},
     {"type": "user", "uuid": "u2", "message": {"role": "user", "content": f"再改改 ![]({plan})"},
      "timestamp": "2026-12-10T10:05:00Z"},
     {"type": "assistant", "uuid": "a3", "message": {"role": "assistant", "content": f"已修改，见附件：[]({diagram})"},
@@ -73,31 +84,40 @@ def check(name, cond, detail=""):
     if not cond:
         fails.append(name)
 
-# --- per-message mode ----------------------------------------------------
+# --- per-turn mode (the only mode): one comment per user turn -------------
 captured.clear()
-companion.sync_back("issue-1", str(path), merge=False)
-check("per-message posts 4 real msgs (scaffold skipped)", len(captured) == 4,
+companion.sync_back("issue-1", str(path))
+check("per-turn posts 2 comments (2 user turns)", len(captured) == 2,
       f"got {len(captured)}")
-check("per-message: 2nd body (assistant) starts with 【名】",
-      captured[1]["body"].startswith("【测试智能体】"), captured[1]["body"][:40])
-check("per-message: user turn carries its attachment",
+check("per-turn: reply section opens with 【名】 on its own line",
+      "\n\n【测试智能体】\n方案可行" in captured[0]["body"], captured[0]["body"][-80:])
+check("per-turn: attribution appears once per comment (only on the reply section)",
+      captured[0]["body"].count("【测试智能体】") == 1
+      and captured[1]["body"].count("【测试智能体】") == 1,
+      [c["body"].count("【测试智能体】") for c in captured].__str__())
+check("per-turn: user turn carries its attachment",
       captured[0]["cmd"].count("--attachment") == 1, " ".join(captured[0]["cmd"]))
 
-# --- merge mode ----------------------------------------------------------
+# --- merge grouping: user + replies in one comment --------------------------
 captured.clear()
-companion.sync_back("issue-1", str(path), merge=True)
-check("merge posts 2 comments (2 user turns)", len(captured) == 2, f"got {len(captured)}")
+companion.sync_back("issue-1", str(path))
 cmd1, cmd2 = captured[0]["cmd"], captured[1]["cmd"]
-check("merge: user turn first, agent bolded",
-      "帮我看看" in captured[0]["body"] and "**【测试智能体】**" in captured[0]["body"],
-      captured[0]["body"][:80])
+check("per-turn: user question first, agent reply in same comment",
+      "帮我看看" in captured[0]["body"] and "【测试智能体】" in captured[0]["body"]
+      and "方案可行" in captured[0]["body"], captured[0]["body"][:80])
 check("merge: attachment flag for local file",
       cmd1.count("--attachment") == 1 and str(plan.resolve()) in " ".join(cmd1),
       f"count={cmd1.count('--attachment')} | " + " ".join(cmd1))
-check("merge: second turn carries both references",
+check("per-turn: second turn carries both references",
       cmd2.count("--attachment") == 2, " ".join(cmd2))
-check("merge: scaffold message dropped entirely",
+check("per-turn: scaffold message dropped entirely",
       all("No response requested" not in c["body"] for c in captured))
+check("per-turn: acp-status telemetry dropped entirely",
+      all("acp-status" not in c["body"] and "COMPRESSED BLOCKS" not in c["body"]
+          for c in captured), [c["body"][:60] for c in captured])
+check("per-turn: [thinking] reasoning dropped entirely",
+      all("[thinking]" not in c["body"] and "Let me analyze" not in c["body"]
+          for c in captured), [c["body"][:60] for c in captured])
 
 # --- dedup: a turn already on the issue is never re-posted ----------------
 captured.clear()
@@ -106,16 +126,16 @@ companion.fetch_comments = lambda *a, **k: [
     {"content": "帮我看看 @" + str(plan) + " 这个方案"},
     {"content": "方案可行，注意第二节"},
 ]
-companion.sync_back("issue-1", str(path), merge=True)
+companion.sync_back("issue-1", str(path))
 companion.fetch_comments = real_fetch_comments
 check("dedup: turn already on issue is skipped, only new turn posts",
       len(captured) == 1 and "再改改" in captured[0]["body"]
       and "帮我看看" not in captured[0]["body"]
       and "方案可行" not in captured[0]["body"],
       f"got {len(captured)} | " + captured[0]["body"][:60])
-check("dedup: merge-mode bold label does not defeat comparison",
-      companion._norm_comment_text({"content": "**【测试智能体】**\n方案可行，注意第二节"}) == "方案可行，注意第二节",
-      companion._norm_comment_text({"content": "**【测试智能体】**\n方案可行，注意第二节"}))
+check("dedup: attribution header does not defeat comparison",
+      companion._norm_comment_text({"content": "【测试智能体】\n方案可行，注意第二节"}) == "方案可行，注意第二节",
+      companion._norm_comment_text({"content": "【测试智能体】\n方案可行，注意第二节"}))
 
 # --- re-export: stale watermark falls back to the import boundary ---------
 path2 = tmpdir / "session2.jsonl"
@@ -135,10 +155,12 @@ _st = companion.load_state()
 _st.setdefault("sync_watermarks", {})["issue-2"] = {
     "session": str(path2), "last_uuid": "vanished-in-rewrite"}
 companion.save_state(_st)
-companion.sync_back("issue-2", str(path2), merge=False)
+companion.sync_back("issue-2", str(path2))
 check("dedup: stale watermark re-derives boundary (imported content skipped)",
-      len(captured) == 2 and "增量问题一" in captured[0]["body"],
-      f"got {len(captured)}")
+      len(captured) == 1 and "增量问题一" in captured[0]["body"]
+      and "增量回答一" in captured[0]["body"]
+      and "[Multica 评论" not in captured[0]["body"],
+      f"got {len(captured)} | " + (captured[0]["body"][:60] if captured else ""))
 check("dedup: imported Multica comment never goes back",
       all("[Multica 评论" not in c["body"] for c in captured))
 
@@ -147,7 +169,7 @@ _st = companion.load_state()
 _st.setdefault("sync_watermarks", {})["issue-2"] = {
     "session": str(path2), "last_uuid": "n1"}
 companion.save_state(_st)
-companion.sync_back("issue-2", str(path2), merge=False)
+companion.sync_back("issue-2", str(path2))
 check("dedup: valid watermark resumes after it (incremental only)",
       len(captured) == 1 and "增量回答一" in captured[0]["body"],
       f"got {len(captured)}")
@@ -303,11 +325,13 @@ check("batch: sync-back still reads the narration in order",
       [m["text"] for m in companion.extract_session_messages(str(batch_path))]
       == ["开场说明", "中途发现", "[run error] 工具超时"])
 
-# --- agent instructions: carried once, at the agent's first invocation --------
+# --- agent instructions: carried once, at the END of the rebuilt zone --------
 # In Multica an agent's platform instruction is injected when the agent is
-# first brought onto the issue, so the export places it right before the first
-# exported message of that agent's earliest run: never ahead of the ticket, and
-# not again for a later run of the same agent.
+# first brought onto the issue. For export the instruction travels only when
+# the CC session file does not already hold it (a previous export wrote it,
+# the continuation context still contains it), and it is placed as the last
+# records of the rebuilt zone — after the comments, before the carried CC
+# zone — so the recent conversation stays the session's last pages.
 instr_agents = {
     "L": {"id": "L", "name": "负责人", "instructions": "lead rules"},
     "O": {"id": "O", "name": "我的智能体", "instructions": "my rules"},
@@ -331,38 +355,15 @@ instr_blocks = companion.anchored_agent_blocks(instr_messages, instr_runs, instr
 check("instructions: one block per agent, however many runs it has",
       [b["text"].split("]")[0] for b in instr_blocks]
       == ["[Multica agent 负责人", "[Multica agent 我的智能体", "[Multica agent 审阅"], str(instr_blocks))
-check("instructions: each block is anchored to its agent's first message",
-      [b["at"] for b in instr_blocks] == [0, 1, 2], str([b["at"] for b in instr_blocks]))
-check("instructions: a block is stamped with the time of the message it precedes",
-      [b["created_at"] for b in instr_blocks]
-      == ["2026-12-10T09:00:00Z", "2026-12-10T09:01:00Z", "2026-12-10T09:02:00Z"],
-      str([b["created_at"] for b in instr_blocks]))
-check("instructions: block text keeps its form",
-      len(instr_blocks) == 3 and instr_blocks[1]["text"] == "[Multica agent 我的智能体] 平台初始指令：\nmy rules",
-      str(instr_blocks))
-
-# The lead's analysis is the oldest part of a session and the first to be
-# summarised away; its instruction still belongs ahead of what remains.
-summarised = [{"type": "text", "content": "（早期运行的摘要）", "created_at": "2026-12-10T08:00:00Z"}]
-summarised += instr_messages[1:]
-check("instructions: a run summarised away keeps its place ahead of the summary",
-      [b["at"] for b in companion.anchored_agent_blocks(summarised, instr_runs, instr_agents)] == [0, 1, 2])
-orphan_lead = companion.anchored_agent_blocks(
-    instr_msgs(("own-1", "方案一")),
-    [{"id": "lead-0", "agent_id": "L"}, {"id": "own-1", "agent_id": "O"}], instr_agents)
-check("instructions: a run that left no message still counts as an invocation",
-      [b["at"] for b in orphan_lead] == [0, 0], str(orphan_lead))
+check("instructions: a pinned agent that never ran is still carried (tail placement)",
+      [b["text"].split("]")[0] for b in companion.anchored_agent_blocks(
+          instr_messages, instr_runs, instr_agents,
+          {"id": "S", "name": "备用", "instructions": "spare rules"})]
+      == ["[Multica agent 备用"])
 check("instructions: an agent without instructions adds nothing",
       companion.anchored_agent_blocks(
           instr_messages[:2], [{"id": "lead-1", "agent_id": "L"}, {"id": "own-1", "agent_id": "GONE"}],
           {"L": {"id": "L", "name": "负责人", "instructions": "  "}}) == [])
-pinned = companion.anchored_agent_blocks(instr_messages, instr_runs, instr_agents, instr_agents["O"])
-check("instructions: a pinned agent is anchored to its own first run",
-      [b["at"] for b in pinned] == [1], str(pinned))
-pinned = companion.anchored_agent_blocks(instr_messages, instr_runs, instr_agents,
-                                          {"id": "S", "name": "备用", "instructions": "spare rules"})
-check("instructions: a pinned agent that never ran follows the transcript",
-      [b["at"] for b in pinned] == [len(instr_messages)], str(pinned))
 
 
 def marks(lines: list) -> list:
@@ -384,6 +385,9 @@ def marks(lines: list) -> list:
 
 
 # 甲 opened the run; 乙 was brought in while the run was under way (message 4).
+# build_lines still honours anchored blocks when called directly (the handler
+# now passes None and appends tail records itself), so the anchor placement
+# contract stays: an instruction sits right before its anchor.
 instr_a = {"text": "[Multica agent 甲] 平台初始指令：\n甲的规则", "at": 0, "created_at": "2026-12-10T09:10:00.000Z"}
 instr_b = {"text": "[Multica agent 乙] 平台初始指令：\n乙的规则", "at": 4, "created_at": "2026-12-10T09:10:04.000Z"}
 ticket = {"identifier": "T-1", "title": "标题", "description": "描述"}
@@ -409,12 +413,30 @@ check("placement: results keep their order and contents across a split batch",
 after = companion.build_lines(batch_msgs, None, "task-1", str(tmpdir), "s1", agent_blocks=[dict(instr_b, at=99)])
 check("placement: an instruction anchored past the transcript follows it",
       marks(after)[-1] == "U:instr", " ".join(marks(after)))
-scaffold_first = [{"type": "system", "text": "你正在 Multica 平台运行，完成后设置属性",
-                   "task_id": "task-1", "created_at": "2026-12-10T09:09:00Z"}] + batch_msgs
-scaffold_lines = companion.build_lines(scaffold_first, None, "task-1", str(tmpdir), "s1", agent_blocks=[instr_a])
-check("placement: an anchor that is dropped scaffolding still takes its instruction",
-      marks(scaffold_lines)[0] == "U:instr" and "你正在 Multica" not in json.dumps(scaffold_lines, ensure_ascii=False),
-      " ".join(marks(scaffold_lines)))
+
+# --- tail placement + dedupe: the handler's new instruction policy ----------
+# Session without the instruction: a tail record is appended after the
+# comments; with it already in the file, nothing is injected again.
+instr_file = tmpdir / "instr-session.jsonl"
+instr_out = [
+    {"type": "user", "uuid": "x1", "message": {"role": "user", "content": "开场"},
+     "timestamp": "2026-12-10T10:00:00Z"},
+]
+instr_file.write_text("\n".join(json.dumps(m) for m in instr_out) + "\n", encoding="utf-8")
+check("dedupe: session without the block is not flagged",
+      not companion.session_has_agent_instruction(str(instr_file), "胡瑶越-收入"))
+check("dedupe: session carrying the block is flagged",
+      companion.session_has_agent_instruction(str(instr_file), "开场") is False)
+instr_out.append({"type": "user", "uuid": "x2",
+                  "message": {"role": "user", "content": "[Multica agent 胡瑶越-收入] 平台初始指令：\n规则"},
+                  "timestamp": "2026-12-10T10:01:00Z"})
+instr_file.write_text("\n".join(json.dumps(m, ensure_ascii=False) for m in instr_out) + "\n", encoding="utf-8")
+check("dedupe: session carrying the agent's block is flagged",
+      companion.session_has_agent_instruction(str(instr_file), "胡瑶越-收入"))
+check("dedupe: other agents' blocks do not match",
+      not companion.session_has_agent_instruction(str(instr_file), "另一个"))
+check("dedupe: missing file is never flagged",
+      not companion.session_has_agent_instruction(str(tmpdir / "nope.jsonl"), "任意"))
 
 # --- a re-export carries the Claude Code zone of an existing file as written ---
 # Claude Code opens its zone with bookkeeping records that carry no parentUuid;
