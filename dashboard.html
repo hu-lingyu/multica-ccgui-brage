@@ -141,6 +141,26 @@
   .hist-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
   .hist-toolbar .search { max-width: 320px; }
   button.ghost { padding: 7px 12px; font-size: 13px; font-weight: 500; }
+  .modal-mask {
+    position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+    background: rgba(10,14,24,.45); backdrop-filter: blur(2px);
+    opacity: 0; transition: opacity .15s;
+  }
+  .modal-mask.open { opacity: 1; }
+  .modal {
+    width: min(420px, calc(100vw - 48px));
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.28);
+    padding: 22px 24px 20px;
+    transform: translateY(8px) scale(.97); transition: transform .15s;
+  }
+  .modal-mask.open .modal { transform: none; }
+  .modal h3 { margin: 0 0 8px; font-size: 16px; }
+  .modal p { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  @media (prefers-reduced-motion: reduce) {
+    .modal-mask, .modal { transition: none; transform: none; }
+  }
   .run .pick { flex: none; width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
   .run .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
   .run.running .dot { background: var(--green); animation: pulse 1.6s ease-out infinite; }
@@ -1256,9 +1276,11 @@
   };
   $("clearHistoryBtn").onclick = function () {
     if (!state.history.length) return;
-    if (!confirm("确定清空全部历史记录（导出 + 回写）？")) return;
-    jfetch("/api/history/clear", { method: "POST" }).then(function (res) {
-      if (res.ok) loadHistory();
+    uiConfirm("清空历史记录", "将删除全部历史记录（导出 + 回写，共 " + state.history.length + " 条），此操作不可恢复。", "全部清空").then(function (yes) {
+      if (!yes) return;
+      jfetch("/api/history/clear", { method: "POST" }).then(function (res) {
+        if (res.ok) loadHistory();
+      });
     });
   };
   $("deleteHistoryBtn").onclick = function () {
@@ -1266,13 +1288,15 @@
       document.querySelectorAll("#historyList input[data-hist-id]:checked")
     ).map(function (c) { return c.getAttribute("data-hist-id"); });
     if (!ids.length) return;
-    if (!confirm("确定删除所选 " + ids.length + " 条历史记录？")) return;
-    jfetch("/api/history/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: ids })
-    }).then(function (res) {
-      if (res.ok) loadHistory();
+    uiConfirm("删除所选记录", "将删除所选的 " + ids.length + " 条历史记录，此操作不可恢复。", "删除").then(function (yes) {
+      if (!yes) return;
+      jfetch("/api/history/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ids })
+      }).then(function (res) {
+        if (res.ok) loadHistory();
+      });
     });
   };
 
@@ -1332,6 +1356,45 @@
   loadIssues();
   loadSessions();
   loadAgents();
+</script>
+<div class="modal-mask" id="confirmMask" hidden>
+  <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <h3 id="confirmTitle"></h3>
+    <p id="confirmBody"></p>
+    <div class="modal-actions">
+      <button id="confirmCancel" class="ghost">取消</button>
+      <button id="confirmOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+<script>
+  // Styled confirm dialog replacing window.confirm; resolves false on mask click / Esc.
+  function uiConfirm(title, body, okLabel) {
+    var mask = document.getElementById("confirmMask");
+    document.getElementById("confirmTitle").textContent = title;
+    document.getElementById("confirmBody").textContent = body;
+    document.getElementById("confirmOk").textContent = okLabel || "确定";
+    mask.hidden = false;
+    requestAnimationFrame(function () { mask.classList.add("open"); });
+    document.getElementById("confirmOk").focus();
+    return new Promise(function (resolve) {
+      function close(val) {
+        mask.classList.remove("open");
+        setTimeout(function () { mask.hidden = true; }, 150);
+        mask.onclick = ok.onclick = cancel.onclick = document.onkeydown = null;
+        resolve(val);
+      }
+      var ok = document.getElementById("confirmOk");
+      var cancel = document.getElementById("confirmCancel");
+      ok.onclick = function () { close(true); };
+      cancel.onclick = function () { close(false); };
+      mask.onclick = function (e) { if (e.target === mask) close(false); };
+      document.onkeydown = function (e) {
+        if (e.key === "Escape") close(false);
+        else if (e.key === "Enter") { e.preventDefault(); close(true); }
+      };
+    });
+  }
 </script>
 </body>
 </html>
