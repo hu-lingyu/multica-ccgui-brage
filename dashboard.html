@@ -125,6 +125,9 @@
   .run.sel { border-color: var(--accent); background: var(--accent-soft); }
   .hist-row { cursor: default; }
   .hist-row:hover { transform: none; }
+  .hist-row:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .hist-pick { display: grid; place-items: center; flex: none; cursor: pointer; margin: 0; }
+  .hist-pick input { width: 15px; height: 15px; padding: 0; cursor: pointer; accent-color: var(--accent); }
   #historyList { display: flex; flex-direction: column; gap: 8px; }
   .hist-tabs { display: flex; gap: 6px; margin: 12px 0 10px; }
   .hist-tab { font-size: 13px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line);
@@ -438,6 +441,7 @@
           <button type="button" class="issue-clear" id="historyClear" hidden title="清空搜索">✕</button>
         </div>
         <button id="refreshHistoryBtn" class="ghost">刷新</button>
+        <button id="deleteHistoryBtn" class="ghost" disabled>删除所选</button>
         <button id="clearHistoryBtn" class="ghost">清空</button>
       </div>
       <div class="hist-tabs">
@@ -1124,7 +1128,10 @@
   function historyRow(e) {
     var row = document.createElement("div");
     row.className = "run hist-row";
-    row.innerHTML = '<span class="dot"></span><div class="meta"></div>';
+    // Entries written before ids existed fall back to their natural key.
+    var eid = e.id || (e.kind + "|" + (e.exported_at || "") + "|" + (e.session_file || ""));
+    row.innerHTML = '<label class="hist-pick"><input type="checkbox" data-hist-id="' +
+      escapeHtml(eid) + '"></label><span class="dot"></span><div class="meta"></div>';
     var isSync = e.kind === "syncback";
     row.querySelector(".meta").innerHTML =
       '<span class="title">' + escapeHtml((e.identifier || e.issue_id || "—") +
@@ -1209,6 +1216,11 @@
   });
   $("refreshSessionsBtn").onclick = loadSessions;
   $("refreshHistoryBtn").onclick = loadHistory;
+  $("historyList").addEventListener("change", function (ev) {
+    if (ev.target && ev.target.matches("input[data-hist-id]")) {
+      $("deleteHistoryBtn").disabled = !document.querySelector("#historyList input[data-hist-id]:checked");
+    }
+  });
   $("historySearch").oninput = function () {
     state.histQuery = this.value; state.histPage = 1;
     $("historyClear").hidden = !this.value;
@@ -1246,6 +1258,20 @@
     if (!state.history.length) return;
     if (!confirm("确定清空全部历史记录（导出 + 回写）？")) return;
     jfetch("/api/history/clear", { method: "POST" }).then(function (res) {
+      if (res.ok) loadHistory();
+    });
+  };
+  $("deleteHistoryBtn").onclick = function () {
+    var ids = Array.prototype.slice.call(
+      document.querySelectorAll("#historyList input[data-hist-id]:checked")
+    ).map(function (c) { return c.getAttribute("data-hist-id"); });
+    if (!ids.length) return;
+    if (!confirm("确定删除所选 " + ids.length + " 条历史记录？")) return;
+    jfetch("/api/history/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: ids })
+    }).then(function (res) {
       if (res.ok) loadHistory();
     });
   };

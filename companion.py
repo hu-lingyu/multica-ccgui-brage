@@ -1606,6 +1606,7 @@ def load_history() -> list[dict]:
 
 
 def append_history(entry: dict) -> None:
+    entry.setdefault("id", uuid.uuid4().hex[:12])
     kind = entry.get("kind") or "export"
     f = _history_file(kind)
     with STATE_LOCK:
@@ -1621,6 +1622,42 @@ def append_history(entry: dict) -> None:
         tmp = f.with_suffix(f.suffix + ".tmp")
         tmp.write_text(json.dumps(items[-500:], ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, f)
+
+
+def _delete_history(ids: list) -> int:
+    """Remove entries whose id matches, in both stores. Legacy entries (written
+    before ids existed) are matched by their natural key instead: kind +
+    exported_at + session_file. Returns the number removed."""
+    wanted = {str(i) for i in ids if i}
+    if not wanted:
+        return 0
+    removed = 0
+    with STATE_LOCK:
+        for kind in ("export", "syncback"):
+            f = _history_file(kind)
+            if not f.is_file():
+                continue
+            try:
+                items = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(items, list):
+                continue
+            kept = []
+            for e in items:
+                if not isinstance(e, dict):
+                    continue
+                eid = str(e.get("id") or "")
+                legacy = "|".join(str(e.get(k) or "") for k in ("kind", "exported_at", "session_file"))
+                if eid in wanted or legacy in wanted:
+                    removed += 1
+                else:
+                    kept.append(e)
+            if len(kept) != len(items):
+                tmp = f.with_suffix(f.suffix + ".tmp")
+                tmp.write_text(json.dumps(kept, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, f)
+    return removed
 
 
 def fetch_run_messages(cli: str, profile: str, workspace: str, run_id: str, issue_id: str | None) -> list[dict]:
@@ -1948,6 +1985,14 @@ class Handler(BaseHTTPRequestHandler):
                 for kind in ("export", "syncback"):
                     _history_file(kind).write_text("[]", encoding="utf-8")
                 self._json(200, {"ok": True})
+                return
+            if parsed.path == "/api/history/delete":
+                ids = body.get("ids")
+                if not isinstance(ids, list):
+                    self._json(400, {"error": "ids must be a list"})
+                    return
+                removed = _delete_history(ids)
+                self._json(200, {"ok": True, "removed": removed})
                 return
             self._json(404, {"error": "not found"})
         except Exception as e:
