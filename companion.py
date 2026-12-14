@@ -1108,6 +1108,9 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
             continue  # harness telemetry ([acp-status] …), not conversation
         if text.startswith("[thinking]") or text.startswith("[error]"):
             continue  # legacy exports rendered reasoning/errors as [type] text
+        text = scrub_acp_noise(text)
+        if not text:
+            continue  # the turn was pure harness receipts
         out.append({
             "uuid": rec.get("uuid") or "",
             "ts": rec.get("timestamp") or "",
@@ -1347,7 +1350,24 @@ SCRUB_PATTERNS = [
     # repeated "问题 ID：<id>" lines plus garbled option echoes — export
     # artifacts, not what the user actually typed.
     re.compile(r"问题 ID：\s*[0-9a-fA-F]{8}"),
+    # Inline ACP message tags pasted from a harness view into a user turn:
+    # <acp tokens="1.1K" type="text" time="…">m03595</acp>
+    re.compile(r"<acp\s+tokens="),
+    re.compile(r"</acp>"),
 ]
+
+
+def scrub_acp_noise(text: str) -> str:
+    """Remove context-harness receipt lines (📦/🔍/📊/📤/❌ [ACP] …) and
+    inline <acp …></acp> tags from a turn's text, keeping the real
+    conversation around them. A turn may mix receipts with real content,
+    which a whole-message filter would lose — hence line-wise stripping."""
+    text = re.sub(r'<acp\s+tokens="[^"]*"[^>]*>', "", text)
+    text = text.replace("</acp>", "")
+    lines = text.split("\n")
+    kept = [ln for ln in lines
+            if not re.match(r"\s*(?:📦|🔍|📊|📤|❌)\s*\[ACP\]", ln)]
+    return "\n".join(kept).strip()
 
 # Assistant turns that only narrate the agent's own workflow ("I'll go read X
 # first", "specs landed, entering TDD", "red confirmed, writing green") carry
@@ -1446,7 +1466,9 @@ def sync_back(issue_id: str, session_path: str) -> dict:
             attachments: list[str] = []
             agent_voiced = False  # 【名】 goes on the reply section's first line only
             for m in group:
-                text = m["text"].strip()
+                text = scrub_acp_noise(m["text"].strip())
+                if not text:
+                    continue  # pure harness receipts, nothing to post
                 if any(p.search(text) for p in SCRUB_PATTERNS):
                     continue  # transcript scaffolding, not conversation
                 if text.startswith("[thinking]") or text.startswith("[error]"):
