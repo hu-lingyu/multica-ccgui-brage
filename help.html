@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>使用说明 · Multica Claude 会话桥</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f4f8; --card: #ffffff; --fg: #1c2333; --muted: #6b7280;
+    --line: #e5e7eb; --accent: #4f6ef7; --accent-soft: rgba(79,110,247,.12);
+    --code-bg: rgba(127,127,127,.09);
+    --shadow: 0 1px 2px rgba(16,24,40,.05), 0 4px 14px rgba(16,24,40,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141821; --card: #1d2230; --fg: #e6e9f2; --muted: #8b93a7;
+      --line: #2a3040; --accent: #7b93ff; --accent-soft: rgba(123,147,255,.16);
+      --code-bg: rgba(127,127,127,.14);
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 18px rgba(0,0,0,.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font: 15px/1.7 "Segoe UI", system-ui, -apple-system, sans-serif;
+    margin: 0; padding: 28px 20px 56px;
+    background: var(--bg); color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  header {
+    display: flex; align-items: center; gap: 14px; margin-bottom: 18px;
+    background: linear-gradient(135deg, var(--accent-soft), transparent 60%);
+    border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px;
+  }
+  .logo {
+    width: 44px; height: 44px; border-radius: 13px; flex: none;
+    background: linear-gradient(135deg, var(--accent), #9b6cf5);
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
+    letter-spacing: .5px;
+  }
+  h1 { font-size: 20px; margin: 0; }
+  .sub { color: var(--muted); font-size: 13px; margin: 3px 0 0; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; box-shadow: var(--shadow);
+    padding: 22px 24px; margin-bottom: 16px;
+  }
+  h2 { font-size: 17px; margin: 0 0 10px; }
+  h2 .no {
+    display: inline-grid; place-items: center; width: 24px; height: 24px;
+    margin-right: 8px; border-radius: 8px; font-size: 13px; color: #fff;
+    background: linear-gradient(135deg, var(--accent), #7b5cf0); vertical-align: 2px;
+  }
+  p { margin: 8px 0; }
+  ul { margin: 8px 0; padding-left: 22px; }
+  li { margin: 5px 0; }
+  code {
+    background: var(--code-bg); border-radius: 5px; padding: 1px 6px;
+    font: 13px/1.5 Consolas, ui-monospace, monospace;
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; }
+  th { background: var(--accent-soft); font-weight: 600; }
+  .flow {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin: 12px 0; font-size: 14px;
+  }
+  .flow b {
+    background: var(--accent-soft); border: 1px solid var(--line);
+    border-radius: 9px; padding: 6px 12px; font-weight: 600;
+  }
+  .flow .arrow { color: var(--muted); }
+  .back { display: inline-block; margin-top: 4px; color: var(--accent); text-decoration: none; font-size: 14px; }
+  .back:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">MCB</div>
+    <div>
+      <h1>使用说明</h1>
+      <div class="sub">Multica Claude 会话桥 · 把 Multica 工单和 Claude Code（CC GUI）会话双向打通</div>
+    </div>
+  </header>
+
+  <div class="card">
+    <h2>这是什么</h2>
+    <p>Multica 上有人（或智能体）围绕一个工单讨论，Claude Code 在 IDEA 的 CC GUI 里干活。
+    这个桥接程序把两边的内容<strong>双向同步</strong>，让「Multica 上的讨论」和「本地 CC GUI 里的续聊」是同一份上下文：</p>
+    <div class="flow">
+      <b>Multica 工单评论</b><span class="arrow">→ 导出 →</span>
+      <b>CC GUI 会话文件</b><span class="arrow">→ 续聊后同步回 →</span>
+      <b>Multica 新评论</b>
+    </div>
+    <p class="muted">程序由两部分组成：本地服务（companion.py，监听 127.0.0.1，数据不出本机）+ 本页面控制台。所有数据都保存在本机，Multica 侧只通过官方 CLI 收发评论。</p>
+  </div>
+
+  <div class="card">
+    <h2><span class="no">1</span>Multica → CC GUI（导出）</h2>
+    <ul>
+      <li>顶部搜索框选择一个 Multica 工单（支持编号、标题搜索）。</li>
+      <li>页面列出该工单的智能体运行（run）；勾选若干运行后点<strong>「合并导出所选运行」</strong>，或对单条运行点<strong>「导出此运行」</strong>。</li>
+      <li>导出内容 = 工单标题与描述 + 所选运行的评论记录，写成本地 Claude Code 会话文件（<code>.jsonl</code>）。</li>
+      <li>填写<strong>项目路径</strong>（IDEA 里打开的工程目录）后导出，会话就挂在这个路径下：在 IDEA 打开该目录，CC GUI 右上角钟表图标的历史列表里即可看到，直接续聊，无需重跑。</li>
+      <li>重复导出同一工单是安全的：已写入的内容不会重复，新增的评论会被追加，各智能体的平台指令只注入一次。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="no">2</span>CC GUI → Multica（回写同步）</h2>
+    <ul>
+      <li>左侧列出最近的 CC GUI 会话文件（按修改时间倒序），可按<strong>工单号</strong>（如 <code>GLA-1053</code> 或省略前缀的 <code>1053</code>）、路径、时间搜索；勾选「包含非桥接导出」可看到与 Multica 无关的会话。</li>
+      <li>选中的会话一般能<strong>自动识别</strong>所属工单（来自导出时的种子标记或工程路径）；识别不到时在右侧手动选工单。</li>
+      <li>点<strong>「同步回 Multica」</strong>后，只把<strong>新增</strong>的对话发回工单：
+        <ul>
+          <li>每一轮「你的提问 + 智能体的回复」合并成<strong>一条评论</strong>，回复部分开头带一次【智能体名】署名；</li>
+          <li>从 Multica 导入的历史内容自动跳过，重复同步不会重复发（按消息级水印断点续传）；</li>
+          <li>消息里引用的本地文件路径会作为评论<strong>附件</strong>上传；</li>
+          <li>导出会话自身的脚手架内容（状态遥测、思考过程等）会被过滤，只发真正的对话。</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="no">3</span>历史与我的路径</h2>
+    <ul>
+      <li><strong>历史</strong>页记录每次导出与回写（时间、工单、条数），可按工单号、智能体、路径搜索，用于核对同步结果。</li>
+      <li><strong>我的路径</strong>保存常用工程目录，点击即填入导出框，免得每次粘贴。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="no">4</span>常见问题</h2>
+    <table>
+      <tr><th style="width:38%">现象</th><th>说明</th></tr>
+      <tr><td>同步回 Multica 时提示「没有新消息可同步」</td><td>该会话新增内容都已发过，或所选会话未产生新对话；在 CC GUI 里继续聊后再同步。</td></tr>
+      <tr><td>会话没自动识别工单</td><td>手工开始的会话没有种子标记时，按工程路径推断；都不匹配就在右侧手动选。</td></tr>
+      <tr><td>导出后在 IDEA 里看不到会话</td><td>确认 IDEA 打开的是导出时填写的那个项目路径，会话文件挂在 <code>~/.claude/projects/&lt;路径转义&gt;/</code> 下。</td></tr>
+      <tr><td>评论作者是谁</td><td>回写评论以当前 Multica 账号发出，正文用【智能体名】标注发言人。</td></tr>
+    </table>
+  </div>
+
+  <a class="back" href="/">← 返回控制台</a>
+</div>
+</body>
+</html>
