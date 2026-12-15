@@ -982,7 +982,13 @@ def materialize_attachments(cli: str, profile: str, workspace: str, issue_id: st
         if not src.is_file():
             continue
         if src.name != Path(local).name:
-            shutil.move(str(src), local)
+            # os.rename fails on Windows when the destination exists (the
+            # common re-export case: the file was materialized before);
+            # overwrite it instead of failing the whole export.
+            if os.path.exists(local):
+                os.replace(str(src), local)
+            else:
+                shutil.move(str(src), local)
         made.append(local)
     return made
 
@@ -2159,9 +2165,15 @@ class Handler(BaseHTTPRequestHandler):
         # recent traffic is not pushed out of view.
         tail_blocks = agent_blocks
         # Chips may reference agent-machine files that never made it to this
-        # disk — download the issue's attachments to fill those gaps.
-        made = materialize_attachments(cli, profile, workspace, issue_id,
-                                      collect_missing_files(messages, path_map))
+        # disk — download the issue's attachments to fill those gaps. One
+        # un-materializable file must not fail the whole export: the session
+        # is still usable, the chip just won't resolve.
+        try:
+            made = materialize_attachments(cli, profile, workspace, issue_id,
+                                           collect_missing_files(messages, path_map))
+        except Exception as exc:
+            print(f"attachment materialization failed, continuing: {exc}")
+            made = []
         # Agent conclusions are usually posted as issue comments rather than
         # kept in the run transcript — append them so the session carries
         # the record the user reads in Multica.
