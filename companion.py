@@ -899,7 +899,7 @@ def comment_lines(cli: str, profile: str, workspace: str, issue_id: str, session
     return lines
 
 
-AGENT_WORKDIR_RE = re.compile(r"(?:\w:)?\\Users\\[^\\]+\\multica_workspaces[^\"'\s\\]+")
+AGENT_WORKDIR_RE = re.compile(r'[A-Za-z]:[\\/]+Users[\\/]+[^\\/\'"\s]+[\\/]+multica_workspaces[^\s\'"\\]*')
 
 
 def _iter_strings(value):
@@ -923,8 +923,22 @@ def collect_agent_paths(messages: list[dict], cwd: str) -> list[tuple[str, str]]
             continue
         for s in _iter_strings(m.get("input") or {}):
             for match in AGENT_WORKDIR_RE.finditer(s):
-                found[match.group(0)] = cwd
+                root = _workdir_root(match.group(0))
+                if root:
+                    found[root] = cwd
     return list(found.items())
+
+
+def _workdir_root(cited: str) -> str:
+    """.../Users/u/multica_workspaces<suffix> part of a cited agent path: the
+    string up to the first separator after the multica_workspaces token."""
+    i = cited.find("multica_workspaces")
+    if i < 0:
+        return ""
+    j = i + len("multica_workspaces")
+    while j < len(cited) and (cited[j].isalnum() or cited[j] in "._-"):
+        j += 1
+    return cited[:j]
 
 
 WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^<>\"'|?*\\\s]+(?:\\[A-Za-z0-9_.\-\\ ]+)*")
@@ -1031,7 +1045,15 @@ def scan_sessions(limit: int = 60) -> list[dict]:
         if len(items) >= limit:
             break
         try:
-            head = Path(path).read_text(encoding="utf-8", errors="replace").split("\n")[:10]
+            # Session files reach tens of MB; reading only the head keeps
+            # /api/sessions off the whole-file IO path.
+            head: list[str] = []
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for _ in range(10):
+                    line = f.readline()
+                    if not line:
+                        break
+                    head.append(line.rstrip("\n"))
             first = json.loads(head[0]) if head else {}
         except Exception:
             continue
@@ -1079,20 +1101,13 @@ def scan_sessions(limit: int = 60) -> list[dict]:
     return items
 
 
-def extract_session_messages(path: str, after_uuid: str | None = None) -> list[dict]:
-    """Text messages of a Claude Code session (user voice + assistant replies),
-    skipping tool noise. `after_uuid` resumes after a previously synced
-    message; without it the seed context line is skipped and everything after
-    it is taken."""
+def extract_messages_from_records(records: list[dict], after_uuid: str | None = None) -> list[dict]:
+    """Text messages from already-parsed session records (see
+    extract_session_messages for the contract); the file is parsed once and
+    shared with the boundary lookups."""
     out: list[dict] = []
     started = after_uuid is None
-    # not splitlines(): U+2028 is legal inside a JSON string and would split a
-    # record in two, making the turn unsyncable (same rule as the writer, :1153)
-    for line in Path(path).read_text(encoding="utf-8", errors="replace").split("\n"):
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    for rec in records:
         if rec.get("type") not in ("user", "assistant"):
             continue
         # CLI /compact summary records are type:user with isCompactSummary;
@@ -1136,6 +1151,14 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
     return out
 
 
+def extract_session_messages(path: str, after_uuid: str | None = None) -> list[dict]:
+    """Text messages of a Claude Code session (user voice + assistant replies),
+    skipping tool noise. `after_uuid` resumes after a previously synced
+    message; without it the seed context line is skipped and everything after
+    it is taken."""
+    return extract_messages_from_records(read_session_records(path), after_uuid)
+
+
 def sync_watermark(issue_id: str) -> dict | None:
     entry = load_state().get("sync_watermarks", {}).get(issue_id)
     if not entry or not Path(entry.get("session") or "").is_file():
@@ -1167,11 +1190,12 @@ def session_contains_uuid(session_path: str, uuid: str) -> bool:
     return False
 
 
-def find_import_boundary(session_path: str) -> str | None:
+def find_import_boundary(session_path: str, records: list[dict] | None = None) -> str | None:
     """uuid of the last message the bridge itself imported (comment entries),
-    used as the resume point when no explicit boundary was recorded."""
+    used as the resume point when no explicit boundary was recorded.
+    `records` lets an already-parsed file be reused (one parse per sync)."""
     last: str | None = None
-    for rec in read_session_records(session_path):
+    for rec in (records if records is not None else read_session_records(session_path)):
         if is_comment_record(rec):
             last = rec.get("uuid") or last
     return last
@@ -1442,14 +1466,18 @@ def sync_back(issue_id: str, session_path: str) -> dict:
     attachments so artifacts produced in the IDE travel back too."""
     entry = sync_watermark(issue_id)
     after = entry.get("last_uuid") if entry and entry.get("session") == session_path else None
-    if after is not None and not session_contains_uuid(session_path, after):
+    # One parse serves every lookup below: session files reach tens of MB and
+    # this used to read the whole file 2-3 times per sync click.
+    records = read_session_records(session_path)
+    uuids = {r.get("uuid") for r in records}
+    if after is not None and after not in uuids:
         after = None  # file was rewritten (re-export); re-derive the boundary
     if after is None:
         after = load_state().get("session_boundaries", {}).get(session_path)
     if after is None:
-        after = find_import_boundary(session_path)
-    messages = [m for m in extract_session_messages(session_path, after)
-                if not m["text"].startswith(COMMENT_MARK)]
+        after = find_import_boundary(session_path, records=records)
+    messages = extract_messages_from_records(records, after)
+    messages = [m for m in messages if not m["text"].startswith(COMMENT_MARK)]
     if not messages:
         return {"ok": True, "comment_id": None, "posted": 0,
                 "message": "没有新消息可同步（已全部同步过）"}
@@ -1459,13 +1487,16 @@ def sync_back(issue_id: str, session_path: str) -> dict:
     agent_label = session_agent_label(session_path)
     # A continued CC GUI session can re-cover content already on the issue
     # (e.g. an earlier syncback from a different session file); posting it
-    # again doubles the thread. Skip messages already present.
-    existing = set()
+    # again doubles the thread. Skip messages already present. The dedup
+    # baseline is the last guard against double-posting: a CLI hiccup here
+    # must abort the sync (the user can retry), never post everything again.
+    existing: set[str] = set()
     try:
         for c in fetch_comments(cli, profile, workspace, issue_id):
             existing.add(_norm_comment_text(c))
-    except Exception:
-        pass
+    except Exception as exc:
+        return {"ok": False, "error": f"拉取工单现有评论失败，已中止同步（可重试）: {exc}",
+                "posted": 0}
     # Grouping: each user turn + the agent replies that answer it become one
     # comment.
     groups: list[list[dict]] = []
@@ -1478,7 +1509,7 @@ def sync_back(issue_id: str, session_path: str) -> dict:
     last_id = None
     try:
         for group in groups:
-            parts: list[tuple[str, str]] = []  # (speaker label, text)
+            parts: list[str] = []
             attachments: list[str] = []
             agent_voiced = False  # 【名】 goes on the reply section's first line only
             for m in group:
@@ -1497,7 +1528,6 @@ def sync_back(issue_id: str, session_path: str) -> dict:
                 # one agent answer rather than many user-voiced fragments.
                 # (After the filters above, so scrub patterns see the raw
                 # text.)
-                label = ""
                 if m["role"] == "assistant" and agent_label and not agent_voiced:
                     agent_voiced = True
                     text = f"【{agent_label}】\n{text}"
@@ -1505,7 +1535,7 @@ def sync_back(issue_id: str, session_path: str) -> dict:
                 if norm in existing:
                     continue  # already on the issue; posting would duplicate it
                 existing.add(norm)
-                parts.append((label, text))
+                parts.append(text)
                 attachments.extend(extract_attachments(m["text"]))
             if not parts:
                 # nothing left to post from this group; still mark the
@@ -1513,15 +1543,17 @@ def sync_back(issue_id: str, session_path: str) -> dict:
                 for m in group:
                     set_sync_watermark(issue_id, session_path, m["uuid"])
                 continue
-            body = "\n\n".join((f"{label}\n{t}" if label else t)
-                              for label, t in parts)
+            body = "\n\n".join(parts)
             tmp = Path(HERE) / f".sync-{uuid.uuid4().hex[:8]}.md"
             tmp.write_text(body + "\n", encoding="utf-8")
             cmd = ["issue", "comment", "add", issue_id,
                    "--content-file", str(tmp),
                    "--allow-external-file", "--profile", profile,
                    "--workspace-id", workspace, "--output", "json"]
-            for att in dict.fromkeys(attachments):
+            # One long reply can reference many files; the CLI rejects a
+            # comment with more than ATTACH_MAX and the whole group would
+            # fail, so cap here (dedup keeps order, first wins).
+            for att in list(dict.fromkeys(attachments))[:ATTACH_MAX]:
                 cmd += ["--attachment", att]
             try:
                 out = run_cli(cli, cmd)
@@ -1823,10 +1855,17 @@ def compute_run_stats() -> dict:
             "computed_at": datetime.now(timezone.utc).isoformat()}
 
 
+RUN_STATS_LOCK = threading.Lock()
+RUN_STATS_COMPUTING = threading.Event()
+
+
 def load_run_stats(force: bool = False) -> dict:
-    """读统计缓存；过期或缺失时重算。"""
+    """读统计缓存；过期或缺失时重算。重算遍历全部 issue × runs（每 issue 一次
+    CLI，最坏分钟级），所以并发 refresh 单飞化：第一个请求重算，其余拿到旧
+    缓存并带 computing 标志；写盘走 tmp+replace，崩溃不留半截文件。"""
     path = Path.home() / ".claude" / "multica-bridge" / "run-stats.json"
-    if not force:
+
+    def cached() -> dict | None:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if data.get("computed_at"):
@@ -1836,13 +1875,37 @@ def load_run_stats(force: bool = False) -> dict:
                     return data
         except (OSError, ValueError):
             pass
-    data = compute_run_stats()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        pass
-    return data
+        return None
+
+    fresh = cached()
+    if fresh is not None and not force:
+        return fresh
+    # Single flight: one thread recomputes; the others get the stale cache
+    # (or an explicit computing marker when there is none yet) right away.
+    if RUN_STATS_COMPUTING.is_set():
+        if fresh is not None:
+            return dict(fresh, computing=True)
+        return {"weeks": [], "agents": [], "total": 0, "computed_at": "",
+                "computing": True}
+    with RUN_STATS_LOCK:
+        if RUN_STATS_COMPUTING.is_set():
+            if fresh is not None:
+                return dict(fresh, computing=True)
+            return {"weeks": [], "agents": [], "total": 0, "computed_at": "",
+                    "computing": True}
+        RUN_STATS_COMPUTING.set()
+        try:
+            data = compute_run_stats()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError:
+                pass
+            return data
+        finally:
+            RUN_STATS_COMPUTING.clear()
 
 
 # ---- HTTP server (TLS is opt-in for plugin mode) ----
@@ -2222,7 +2285,9 @@ class Handler(BaseHTTPRequestHandler):
             )
         # Chain the carried zone onto the rebuilt history through its first
         # linked record: the record it linked to belongs to the previous
-        # export, whose uuids are gone.
+        # export, whose uuids are gone. Re-read the file NOW, not at the top
+        # of the handler: the CLI calls above took minutes, and anything CC
+        # GUI appended meanwhile lives only in the current file.
         cc_lines = carried_lines(str(out_path), lines[-1]["uuid"] if lines else None)
         # CC GUI's history list titles a session customTitle > ai-title row >
         # first prompt; without one the seed line shows as the title. An
@@ -2237,20 +2302,28 @@ class Handler(BaseHTTPRequestHandler):
                 "sessionId": session,
             }, ensure_ascii=False) + "\n")
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+        # Write through a temp file + os.replace: a reader (CC GUI history
+        # scan, sync-back) must never see a half-written session file, and a
+        # crash must not truncate the old one either.
+        tmp_out = out_path.with_name(out_path.name + ".export-tmp")
+        with open(tmp_out, "w", encoding="utf-8", newline="\n") as f:
             for rec in lines:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f.writelines(cc_lines)
+        os.replace(tmp_out, out_path)
         # `lines` stops at the last rebuilt record on purpose: it is the
         # boundary sync-back resumes from, so the carried zone is what gets
         # posted, never the rebuilt comments a second time.
-        state = load_state()
-        state["cwd"] = cwd
         # Remember where the imported history ends so a later sync-back only
-        # carries the genuinely new local conversation, never the imported half.
-        if lines:
-            state.setdefault("session_boundaries", {})[str(out_path)] = lines[-1]["uuid"]
+        # carries the genuinely new local conversation, never the imported
+        # half. load→mutate→save stays inside the lock: /api/runs writes
+        # titles concurrently, and an unlocked read-modify-write would lose
+        # whichever side saved second.
         with STATE_LOCK:
+            state = load_state()
+            state["cwd"] = cwd
+            if lines:
+                state.setdefault("session_boundaries", {})[str(out_path)] = lines[-1]["uuid"]
             save_state(state)
         append_history({
             "kind": "export",

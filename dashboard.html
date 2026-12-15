@@ -546,7 +546,12 @@
     box.innerHTML = "";
     if (!state.runs.length) {
       $("runPager").hidden = true;
-      box.innerHTML = '<div class="empty">该 issue 还没有运行</div>';
+      if (state.runsError) {
+        box.innerHTML = '<div class="empty">运行列表加载失败：' + escapeHtml(state.runsError) +
+          ' — <a href="#" onclick="issueSelected();return false;">重试</a></div>';
+      } else {
+        box.innerHTML = '<div class="empty">该 issue 还没有运行</div>';
+      }
       return;
     }
     var pages = Math.max(1, Math.ceil(state.runs.length / state.runPageSize));
@@ -600,6 +605,11 @@
     $("messages").innerHTML = '<div class="empty">消息流加载中…</div>';
     jfetch("/api/messages?run_id=" + encodeURIComponent(run.id) + "&issue_id=" + encodeURIComponent(run.issue_id || ""))
       .then(function (res) {
+        if (!res.ok) {
+          $("messages").innerHTML = '<div class="empty">消息流加载失败：' + escapeHtml(res.error || "未知错误") +
+            ' — <a href="#" onclick="selectRun(state.selected);return false;">重试</a></div>';
+          return;
+        }
         state.msgs = (res.data && res.data.messages) || [];
         state.counts[run.id] = state.msgs.length;
         state.page = 1;
@@ -729,6 +739,15 @@
     renderIssueOptions($("issueDdInput").value);
     if (!v) return;
     jfetch("/api/runs?issue_id=" + encodeURIComponent(v)).then(function (res) {
+      if (!res.ok) {
+        state.runsError = res.error || "未知错误";
+        state.runs = [];
+        state.mergeSel = new Set();
+        renderRuns();
+        setExportAllLabel();
+        return;
+      }
+      state.runsError = null;
       state.runs = (res.data && res.data.runs) || [];
       state.mergeSel = new Set(state.runs.map(function (r) { return r.id; }));
       renderRuns();
@@ -1041,6 +1060,7 @@
         $("sessionClear").hidden = false;
         closeSessionDd();
         if (s.issue_hint) fillSyncIssue(s.issue_hint);
+        $("syncOut").innerHTML = "";  // a stale result from another session misleads
         updateSyncBtn();
       };
       box.appendChild(item);

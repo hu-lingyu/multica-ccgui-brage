@@ -44,10 +44,17 @@ DEFAULT_CLI_CANDIDATES = [
 ]
 
 
+CLI_TIMEOUT = 180  # companion parity: a hung daemon must not hang the bridge
+
+
 def run_cli(cli: str, args: list[str]) -> str:
     """Run the multica CLI, return stdout. Raise on failure."""
     cmd = [cli, *args, "--output", "json"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=CLI_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"multica {' '.join(args[:2])} timed out after {CLI_TIMEOUT}s")
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
         raise RuntimeError(f"multica {' '.join(args[:2])} failed: {detail[-1] if detail else 'unknown error'}")
@@ -204,7 +211,67 @@ def _is_bridge_shaped(rec: dict) -> bool:
     return set(rec.keys()) == BRIDGE_RECORD_KEYS
 
 
-def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str) -> list[dict]:
+AGENT_WORKDIR_RE = re.compile(r'[A-Za-z]:[\\/]+Users[\\/]+[^\\/\'"\s]+[\\/]+multica_workspaces[^\s\'"\\]*')
+
+
+def _iter_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _iter_strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _iter_strings(v)
+
+
+def collect_agent_paths(messages: list[dict], cwd: str) -> list[tuple[str, str]]:
+    """Tool inputs sometimes cite another machine's workdir (a file the agent
+    read while analyzing a sibling issue). Map every agent-machine path found
+    in tool inputs to the local project so file chips resolve."""
+    found: dict[str, str] = {}
+    for m in messages:
+        if m.get("type") != "tool_use":
+            continue
+        for s in _iter_strings(m.get("input") or {}):
+            for match in AGENT_WORKDIR_RE.finditer(s):
+                root = _workdir_root(match.group(0))
+                if root:
+                    found[root] = cwd
+    return list(found.items())
+
+
+def _workdir_root(cited: str) -> str:
+    """.../Users/u/multica_workspaces<suffix> part of a cited agent path: the
+    string up to the first separator after the multica_workspaces token."""
+    i = cited.find("multica_workspaces")
+    if i < 0:
+        return ""
+    j = i + len("multica_workspaces")
+    while j < len(cited) and (cited[j].isalnum() or cited[j] in "._-"):
+        j += 1
+    return cited[:j]
+
+
+def rewrite_agent_paths(value, replacements: list[tuple[str, str]]):
+    """Remap agent-machine absolute paths onto the local project dir so CC
+    GUI chips resolve inside the project tree. Plain str.replace (longest
+    first): no regex, so no catastrophic backtracking on long tool inputs."""
+    if isinstance(value, str):
+        s = value
+        for old, new in sorted(replacements, key=lambda kv: -len(kv[0])):
+            if old:
+                s = s.replace(old, new)
+        return s
+    if isinstance(value, dict):
+        return {k: rewrite_agent_paths(v, replacements) for k, v in value.items()}
+    if isinstance(value, list):
+        return [rewrite_agent_paths(v, replacements) for v in value]
+    return value
+
+
+def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str, session: str,
+                path_map: list[tuple[str, str]] | None = None) -> list[dict]:
     """Transform Multica TaskMessagePayload records into Claude Code JSONL lines."""
     lines: list[dict] = []
     parent: str | None = None
@@ -316,6 +383,7 @@ def build_lines(messages: list[dict], issue: dict | None, task_id: str, cwd: str
             inp = m.get("input") or {}
             if not isinstance(inp, dict):
                 inp = {"value": inp}
+            inp = rewrite_agent_paths(inp, path_map or [])
             call_id = m.get("call_id") or str(uuid.uuid4())
             calls.append(
                 {
@@ -445,7 +513,10 @@ def main() -> int:
         print(f"error: --cwd must be an existing directory: {cwd}", file=sys.stderr)
         return 1
 
-    lines = build_lines(messages, issue, task_id, cwd, session)
+    # build_lines receives the agent→local path map so tool-input chips cite
+    # resolvable local paths (companion parity).
+    path_map = collect_agent_paths(messages, cwd)
+    lines = build_lines(messages, issue, task_id, cwd, session, path_map)
 
     out_path = Path(args.out) if args.out else (
         Path.home() / ".claude" / "projects" / project_dir_name(cwd) / f"{session}.jsonl"

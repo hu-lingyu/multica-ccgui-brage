@@ -36,7 +36,7 @@ Multica issue page (browser/desktop)
 | `ui/main.js` | Panel UI: list runs, browse messages, export button |
 | `companion.py` | Local companion service: reads CLI data + generates JSONL (loopback: 127.0.0.1:8787; plain HTTP by default — no cert needed. TLS via `--https` is for plugin mode only) |
 | `dashboard.html` | Pure local panel (open in browser, no plugin system needed) |
-| `bridge/multica-claude-bridge.py` | Command-line bridge script (single-run export) |
+| `bridge/multica-claude-bridge.py` | Command-line bridge script (single-run export). Re-export policy differs from the companion: the bridge refuses to overwrite a session file that already carries Claude Code records, while the companion service carries that CC zone over (re-export is safe there). Use the companion dashboard for re-exports. |
 | `bundle.zip` | Release plugin package (zip: manifest + ui/main.js) |
 | `validate.py` | Manifest/package constraint checks (mirrors server/pkg/plugincontract rules) |
 | `test_merge_syncback.py` | Offline regression tests for sync-back merge granularity + attachment extraction |
