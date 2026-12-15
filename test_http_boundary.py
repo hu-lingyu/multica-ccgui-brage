@@ -198,6 +198,8 @@ try:
             """What each record is, e.g. `ticket`, `instr:<agent>`, `calls`, `assistant:<text>`."""
             out = []
             for rec in records:
+                if rec.get("type") == "ai-title":
+                    continue  # injected by the export, not part of the zone
                 blocks = rec["message"]["content"]
                 kinds = {b.get("type") for b in blocks}
                 text = blocks[0].get("text", "") if kinds == {"text"} else ""
@@ -281,7 +283,9 @@ try:
 
         def append_cc(uid, rec_type, text):
             """A record in Claude Code's own shape, chained onto the file's last record."""
-            rec = {"parentUuid": file_records()[-1]["uuid"], "isSidechain": False, "userType": "external",
+            # The injected ai-title line carries no uuid; chain past it.
+            chainable = [r for r in file_records() if r.get("uuid")]
+            rec = {"parentUuid": chainable[-1]["uuid"], "isSidechain": False, "userType": "external",
                    "cwd": str(tmpdir), "sessionId": companion.session_id_for("i1"), "version": "2.1.309",
                    "gitBranch": "HEAD", "type": rec_type,
                    "message": {"role": rec_type, "content": [{"type": "text", "text": text}]},
@@ -317,10 +321,11 @@ try:
                   and got[-2:] == ["user:CC 追问", "assistant:CC 回答"]
                   and "CC 回答" not in "\n".join(got[8:-2]), got)
             raw = path.read_text(encoding="utf-8").splitlines()
+            # The injected ai-title line closes the file; the CC records end just before it.
             check("round trip: CC records keep their original lines",
-                  raw[-1] == cc_lines[1] and {k: v for k, v in json.loads(raw[-2]).items() if k != "parentUuid"}
+                  raw[-2] == cc_lines[1] and {k: v for k, v in json.loads(raw[-3]).items() if k != "parentUuid"}
                   == {k: v for k, v in json.loads(cc_lines[0]).items() if k != "parentUuid"},
-                  (raw[-2][:160], cc_lines[0][:160]))
+                  (raw[-3][:160], cc_lines[0][:160]))
             check("round trip: the CC turn chains onto the rebuilt history",
                   recs[-2]["parentUuid"] == recs[-3]["uuid"], (recs[-2]["parentUuid"], recs[-3]["uuid"]))
             stored = json.loads(companion.STATE_FILE.read_text(encoding="utf-8"))["session_boundaries"]
@@ -342,9 +347,10 @@ try:
             append_cc("cc-u3", "user", "第一行 第二行")
             st, _, _ = export(merged)
             tail = [json.loads(x) for x in path.read_text(encoding="utf-8").split("\n") if x.strip()]
+            # The ai-title line carries no uuid and closes the file.
             check("round trip: a CC record holding a Unicode line separator survives a re-export",
-                  st == 200 and tail[-1]["uuid"] == "cc-u3"
-                  and companion.record_text(tail[-1]) == "第一行 第二行", [t.get("uuid") for t in tail[-3:]])
+                  st == 200 and tail[-2].get("uuid") == "cc-u3" and tail[-1].get("type") == "ai-title"
+                  and companion.record_text(tail[-2]) == "第一行 第二行", [t.get("uuid") for t in tail[-3:]])
         finally:
             companion.run_cli = own_run_cli
     finally:

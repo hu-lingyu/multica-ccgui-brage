@@ -1095,6 +1095,10 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
             continue
         if rec.get("type") not in ("user", "assistant"):
             continue
+        # CLI /compact summary records are type:user with isCompactSummary;
+        # isMeta marks harness-generated turns; both are not conversation.
+        if rec.get("isCompactSummary") or rec.get("isMeta"):
+            continue
         content = (rec.get("message") or {}).get("content")
         texts = []
         if isinstance(content, list):
@@ -1119,6 +1123,10 @@ def extract_session_messages(path: str, after_uuid: str | None = None) -> list[d
         text = scrub_acp_noise(text)
         if not text:
             continue  # the turn was pure harness receipts
+        # Interruption markers wrap the user's command as a system line; the
+        # text is scaffolding, not what the user typed as a turn.
+        if text.startswith("[Request interrupted"):
+            continue
         out.append({
             "uuid": rec.get("uuid") or "",
             "ts": rec.get("timestamp") or "",
@@ -2216,6 +2224,18 @@ class Handler(BaseHTTPRequestHandler):
         # linked record: the record it linked to belongs to the previous
         # export, whose uuids are gone.
         cc_lines = carried_lines(str(out_path), lines[-1]["uuid"] if lines else None)
+        # CC GUI's history list titles a session customTitle > ai-title row >
+        # first prompt; without one the seed line shows as the title. An
+        # ai-title line appended here names the session after the issue
+        # directly (session-title-service.js reads {"type":"ai-title"}).
+        ident0 = str(issue.get("identifier") or "")
+        title0 = str(issue.get("title") or "")
+        if ident0 or title0:
+            cc_lines.append(json.dumps({
+                "type": "ai-title",
+                "aiTitle": f"{ident0} {title0}".strip() or ident0,
+                "sessionId": session,
+            }, ensure_ascii=False) + "\n")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with open(out_path, "w", encoding="utf-8", newline="\n") as f:
             for rec in lines:
