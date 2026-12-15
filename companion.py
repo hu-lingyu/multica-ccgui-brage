@@ -1063,7 +1063,9 @@ def scan_sessions(limit: int = 60) -> list[dict]:
             "path": str(path),
             "project": path.parent.name,
             "session": path.stem,
-            "mtime": datetime.fromtimestamp(_mtime(path), timezone.utc)
+            # local wall-clock: fromtimestamp() with tz=UTC renders UTC, which
+            # reads 8h early for a UTC+8 user
+            "mtime": datetime.fromtimestamp(_mtime(path))
             .strftime("%Y-%m-%d %H:%M"),
             "issue_hint": hint,
             "issue_title": title,
