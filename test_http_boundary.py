@@ -321,13 +321,14 @@ try:
                   and got[-2:] == ["user:CC 追问", "assistant:CC 回答"]
                   and "CC 回答" not in "\n".join(got[8:-2]), got)
             raw = path.read_text(encoding="utf-8").splitlines()
-            # The injected ai-title line closes the file; the CC records end just before it.
+            # The carried zone keeps the CC records verbatim and closes with
+            # exactly one ai-title row (state rows are dropped on carry).
             check("round trip: CC records keep their original lines",
                   raw[-2] == cc_lines[1] and {k: v for k, v in json.loads(raw[-3]).items() if k != "parentUuid"}
                   == {k: v for k, v in json.loads(cc_lines[0]).items() if k != "parentUuid"},
                   (raw[-3][:160], cc_lines[0][:160]))
             check("round trip: the CC turn chains onto the rebuilt history",
-                  recs[-2]["parentUuid"] == recs[-3]["uuid"], (recs[-2]["parentUuid"], recs[-3]["uuid"]))
+                  recs[-3]["parentUuid"] == recs[-4]["uuid"], (recs[-3].get("parentUuid"), recs[-4].get("uuid")))
             stored = json.loads(companion.STATE_FILE.read_text(encoding="utf-8"))["session_boundaries"]
             # The rebuilt zone ends at the web comment: the carried instruction
             # blocks belong to the previous export, so sync-back resumes after
@@ -347,10 +348,11 @@ try:
             append_cc("cc-u3", "user", "第一行 第二行")
             st, _, _ = export(merged)
             tail = [json.loads(x) for x in path.read_text(encoding="utf-8").split("\n") if x.strip()]
-            # The ai-title line carries no uuid and closes the file.
+            # The carried zone closes with exactly one ai-title row; the U+2028
+            # record sits just above it.
             check("round trip: a CC record holding a Unicode line separator survives a re-export",
                   st == 200 and tail[-2].get("uuid") == "cc-u3" and tail[-1].get("type") == "ai-title"
-                  and companion.record_text(tail[-2]) == "第一行 第二行", [t.get("uuid") for t in tail[-3:]])
+                  and companion.record_text(tail[-2]) == "第一行 第二行", [t.get("uuid") or t.get("type") for t in tail[-4:]])
         finally:
             companion.run_cli = own_run_cli
     finally:

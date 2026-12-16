@@ -1257,7 +1257,11 @@ def carried_lines(session_path: str, parent: str | None) -> list[str]:
     """The Claude Code zone of an existing session file as its original lines,
     for a re-export to append after the rebuilt history. Claude Code writes
     compact JSON, so its lines are carried as written; only the first linked
-    record is written anew, with `parent` in place of the uuid it pointed at."""
+    record is written anew, with `parent` in place of the uuid it pointed at.
+    CC GUI 0.6.9 also appends per-turn state rows (ai-title, last-prompt,
+    mode, atis-latch, queue-operation, api-request*, cost-state,
+    file-history-snapshot) — carried state rows only bloat the file, so they
+    are dropped here and duplicate ai-title rows collapse to the last one."""
     out: list[str] = []
     try:
         text = Path(session_path).read_text(encoding="utf-8", errors="replace")
@@ -1273,12 +1277,25 @@ def carried_lines(session_path: str, parent: str | None) -> list[str]:
             continue
         if not isinstance(rec, dict) or is_bridge_record(rec):
             continue
+        rtype = rec.get("type")
+        if rtype in CARRY_DROP_TYPES:
+            continue  # ai-title included: the export appends a fresh one
         if not linked and "parentUuid" in rec:
             linked = True
             rec["parentUuid"] = parent
             raw = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
         out.append(raw + "\n")
     return out
+
+
+# Session-state rows CC GUI 0.6.9 appends per turn: they only matter to a
+# live GUI session (input history, provider mode, request snapshots). A
+# carried copy is dead weight — the GUI rewrites them as the session runs.
+CARRY_DROP_TYPES = frozenset({
+    "ai-title", "last-prompt", "mode", "atis-latch", "queue-operation",
+    "api-request", "api-request-shape", "api-request-blob",
+    "cost-state", "file-history-snapshot",
+})
 
 
 def carry_zone(records: list[dict]) -> list[dict]:

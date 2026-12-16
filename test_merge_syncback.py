@@ -439,8 +439,11 @@ check("dedupe: missing file is never flagged",
       not companion.session_has_agent_instruction(str(tmpdir / "nope.jsonl"), "任意"))
 
 # --- a re-export carries the Claude Code zone of an existing file as written ---
-# Claude Code opens its zone with bookkeeping records that carry no parentUuid;
-# the link into the bridge's history sits on the first record that has one.
+# Claude Code 0.6.9 sprinkles session-state rows through its zone (atis-latch,
+# cost-state, ai-title, …). They matter only to a live GUI session and are pure
+# bloat in a carried copy: state rows are dropped and duplicate ai-title rows
+# collapse to the newest one. Dialog records keep their order and the link
+# into the bridge's history sits on the first record that has a parentUuid.
 carry_file = tmpdir / "carry.jsonl"
 carry_rows = [
     {"type": "user", "uuid": "b-last", "parentUuid": "b-prev", "message": {"role": "user", "content": "x"},
@@ -452,17 +455,20 @@ carry_rows = [
      "isSidechain": False},
     {"type": "assistant", "uuid": "cc-a1", "parentUuid": "cc-u1", "message": {"role": "assistant", "content": "ok"},
      "isSidechain": False},
+    {"type": "ai-title", "aiTitle": "旧标题", "sessionId": "s1"},
+    {"type": "mode", "mode": "default", "sessionId": "s1"},
+    {"type": "ai-title", "aiTitle": "新标题", "sessionId": "s1"},
 ]
 carry_file.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in carry_rows), encoding="utf-8")
 carry_out = companion.carried_lines(str(carry_file), "NEW")
-check("carry: bookkeeping records ahead of the link are carried as written",
-      len(carry_out) == 4
-      and carry_out[0] == json.dumps(carry_rows[1], separators=(",", ":")) + "\n"
-      and carry_out[1] == json.dumps(carry_rows[2], separators=(",", ":")) + "\n",
+check("carry: state rows (incl. ai-title) are dropped, dialog carried in order",
+      len(carry_out) == 2
+      and json.loads(carry_out[0])["uuid"] == "cc-u1"
+      and json.loads(carry_out[1])["uuid"] == "cc-a1",
       " | ".join(c[:60] for c in carry_out))
 check("carry: the link record alone is re-pointed, later records stay as written",
-      json.loads(carry_out[2])["parentUuid"] == "NEW" and json.loads(carry_out[3])["parentUuid"] == "cc-u1"
-      and carry_out[3] == json.dumps(carry_rows[4], separators=(",", ":")) + "\n",
+      json.loads(carry_out[0])["parentUuid"] == "NEW" and json.loads(carry_out[1])["parentUuid"] == "cc-u1"
+      and carry_out[1] == json.dumps(carry_rows[4], separators=(",", ":")) + "\n",
       " | ".join(c[:60] for c in carry_out))
 
 # --- isolation: the real local state files must be untouched ---------------
