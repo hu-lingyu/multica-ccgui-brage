@@ -1469,6 +1469,21 @@ def extract_attachments(text: str) -> list[str]:
     return seen[:ATTACH_MAX]
 
 
+NUDGE_RE = re.compile(
+    r"^(?:继续|接着|go on|continue|ok|好的|嗯|j?继续+|再试|retry)[。.！!！\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_nudge_only(text: str) -> bool:
+    """A bare continuation nudge ("继续") or an interrupt marker with no
+    substance — posting it as a thread comment is noise."""
+    t = text.strip()
+    if t.startswith("[Request interrupted"):
+        return True
+    return bool(NUDGE_RE.match(t)) and len(t) <= 20 and "@" not in t and ":\\" not in t
+
+
 def sync_back(issue_id: str, session_path: str) -> dict:
     """Post the CC GUI conversation back to the Multica issue as one comment
     per conversation turn — the user's question followed by the agent's
@@ -1557,6 +1572,15 @@ def sync_back(issue_id: str, session_path: str) -> dict:
             if not parts:
                 # nothing left to post from this group; still mark the
                 # consumed messages so a re-sync doesn't retry them
+                for m in group:
+                    set_sync_watermark(issue_id, session_path, m["uuid"])
+                continue
+            # Conversation shape: a user question + the agent's answer. A turn
+            # with no agent reply is usually a nudge ("继续"), a dropped
+            # connection, or an interrupt — as a thread comment it is noise
+            # (unless the question itself carries substance, e.g. a file path
+            # with a task). Keep those with real content.
+            if len(parts) == 1 and _is_nudge_only(parts[0]):
                 for m in group:
                     set_sync_watermark(issue_id, session_path, m["uuid"])
                 continue

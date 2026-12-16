@@ -471,6 +471,39 @@ check("carry: the link record alone is re-pointed, later records stay as written
       and carry_out[1] == json.dumps(carry_rows[4], separators=(",", ":")) + "\n",
       " | ".join(c[:60] for c in carry_out))
 
+# --- conversation shape: a bare nudge with no agent reply is not a comment ---
+nudge_rows = [
+    {"type": "user", "uuid": "n1", "parentUuid": None, "timestamp": "2026-12-16T03:00:00Z",
+     "message": {"content": "继续"}},
+    {"type": "user", "uuid": "n2", "parentUuid": "n1", "timestamp": "2026-12-16T03:01:00Z",
+     "message": {"content": "搜代码用codegraph"}},
+    {"type": "assistant", "uuid": "n3", "parentUuid": "n2", "timestamp": "2026-12-16T03:02:00Z",
+     "message": {"role": "assistant", "content": [{"type": "text", "text": "已补做 codegraph init 并重新定位"}]}},
+]
+nudge_file = tmpdir / "nudge.jsonl"
+nudge_file.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in nudge_rows), encoding="utf-8")
+nudge_cmds: list[str] = []
+
+
+def nudge_run_cli(_cli, cmd, timeout=120):
+    nudge_cmds.append(Path(cmd[cmd.index("--content-file") + 1]).read_text(encoding="utf-8"))
+    return json.dumps({"id": "c%d" % len(nudge_cmds)})
+
+
+own_run_cli, own_state = companion.run_cli, companion.STATE_FILE
+companion.run_cli = nudge_run_cli
+companion.STATE_FILE = tmpdir / "nudge-state.json"
+try:
+    nudge_res = companion.sync_back("issue-nudge", str(nudge_file))
+    check("nudge: a bare 继续 with no agent reply is not posted",
+          nudge_res.get("posted") == 1 and len(nudge_cmds) == 1, nudge_res)
+    body = nudge_cmds[0] if nudge_cmds else ""
+    check("nudge: the substantive turn still posts as question + 【名】reply",
+          "搜代码用codegraph" in body and "已补做 codegraph init" in body and "【" in body,
+          body[:120])
+finally:
+    companion.run_cli, companion.STATE_FILE = own_run_cli, own_state
+
 # --- isolation: the real local state files must be untouched ---------------
 state_after = real_state_snapshot()
 check("isolation: real local state files left untouched", state_after == state_before,
