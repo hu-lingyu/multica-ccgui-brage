@@ -550,8 +550,10 @@
         box.innerHTML = '<div class="empty">运行列表加载失败：' + escapeHtml(state.runsError) +
           ' — <a href="#" onclick="issueSelected();return false;">重试</a></div>';
       } else {
-        box.innerHTML = '<div class="empty">该 issue 还没有运行</div>';
+        box.innerHTML = '<div class="empty">该 issue 还没有运行 — 可直接导出工单正文与评论</div>';
       }
+      setExportAllLabel();
+      updateExportButtons();
       return;
     }
     var pages = Math.max(1, Math.ceil(state.runs.length / state.runPageSize));
@@ -757,7 +759,9 @@
 
   function setExportAllLabel() {
     var n = state.mergeSel ? state.mergeSel.size : 0;
-    var label = "合并导出所选运行" + (n ? "（" + n + "）" : "");
+    var label = state.runs.length === 0
+      ? "导出工单（无运行）"
+      : "合并导出所选运行" + (n ? "（" + n + "）" : "");
     document.querySelectorAll(".export-all").forEach(function (b) { b.textContent = label; });
   }
 
@@ -770,7 +774,8 @@
 
   function updateExportButtons() {
     var oneDisabled = !state.selected;
-    var allDisabled = !state.issueId || !state.mergeSel || !state.mergeSel.size;
+    var allDisabled = !state.issueId ||
+      (state.runs.length > 0 && (!state.mergeSel || !state.mergeSel.size));
     document.querySelectorAll(".export-one").forEach(function (b) { b.disabled = oneDisabled; });
     document.querySelectorAll(".export-all").forEach(function (b) { b.disabled = allDisabled; });
   }
@@ -839,7 +844,9 @@
         var trim = res.data.summarized ? " · 历史较大：较早的 " + res.data.summarized + " 条消息已由模型压缩为语义摘要（完整内容在 Multica 工单可查）" :
           ((res.data.compressed || res.data.dropped) ? " · 历史较大：" + (res.data.compressed ? "已压缩较早的 " + res.data.compressed + " 条消息（工具输出/长文本截短），" : "") + (res.data.dropped ? "并省略最早的 " + res.data.dropped + " 条" : "") + "（完整内容在 Multica 工单可查）" : "");
         var head = run ? ("已导出该运行 " + res.data.lines + " 条记录" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : "")) :
-          ("已合并导出 " + res.data.run_count + " 个运行 · " + res.data.lines + " 条记录" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : ""));
+          (res.data.run_count
+            ? ("已合并导出 " + res.data.run_count + " 个运行 · " + res.data.lines + " 条记录" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : ""))
+            : ("已导出工单正文与评论 · " + res.data.lines + " 条记录" + (res.data.comment_count ? " · " + res.data.comment_count + " 条评论" : "")));
         head += mat + trim;
         out.innerHTML = "<b>" + head + "</b>到 Claude Code 会话文件" +
           '<code></code>在 IDEA 打开上述项目目录，CC GUI 历史列表里即可看到并续聊';
