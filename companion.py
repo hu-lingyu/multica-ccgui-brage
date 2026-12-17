@@ -2195,14 +2195,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             # Merged mode: one session carrying the selected runs of this
             # issue, chronological across runs (earliest selected run first).
+            # An issue can legitimately have zero runs (assigned to a member
+            # and never executed by an agent, e.g. GLA-1275's flow record) —
+            # exporting then still carries the ticket + its comments, which
+            # is exactly what a member-assigned ticket needs to start work.
             run_ids_arg = body.get("run_ids")
             runs = all_runs
             if run_ids_arg is not None:
                 wanted = {str(x) for x in run_ids_arg}
                 runs = [r for r in runs if str(r.get("id")) in wanted]
-            if not runs:
-                self._json(400, {"error": "至少选择一个运行"})
-                return
             messages = []
             for run in runs:
                 messages.extend(fetch_run_messages(cli, profile, workspace, run["id"], issue_id))
@@ -2214,10 +2215,14 @@ class Handler(BaseHTTPRequestHandler):
         # Layered compression: newest ~55% verbatim, older zone summarized by
         # one model call (semantic compression); falls back to head+tail
         # truncation when the summarizer is unreachable. See compress_messages.
+        # A comments-only export (zero runs) has nothing to compress.
         cache_key = f"{issue_id}:{','.join(str(r.get('id')) for r in runs)}"
-        messages, compressed, dropped, summarized = compress_messages(
-            messages, EXPORT_BUDGET_CHARS, issue, cache_key
-        )
+        if messages:
+            messages, compressed, dropped, summarized = compress_messages(
+                messages, EXPORT_BUDGET_CHARS, issue, cache_key
+            )
+        else:
+            compressed = dropped = summarized = 0
 
         # Agent platform instructions (their Multica agent definitions) are not
         # part of the run transcript. Each is carried once, at the point where
