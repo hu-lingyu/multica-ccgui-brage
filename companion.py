@@ -1256,18 +1256,21 @@ def is_bridge_record(rec: dict) -> bool:
 def carried_lines(session_path: str, parent: str | None) -> list[str]:
     """The Claude Code zone of an existing session file as its original lines,
     for a re-export to append after the rebuilt history. Claude Code writes
-    compact JSON, so its lines are carried as written; only the first linked
-    record is written anew, with `parent` in place of the uuid it pointed at.
-    CC GUI 0.6.9 also appends per-turn state rows (ai-title, last-prompt,
-    mode, atis-latch, queue-operation, api-request*, cost-state,
+    compact JSON, so most lines are carried as written. A record's parent must
+    exist in the file the client reads, or the parentUuid walk from the newest
+    leaf stops there and every earlier record (ticket, runs, comments) becomes
+    invisible: the first carried record is re-linked onto `parent`, and any
+    carried record whose parent is gone (a rebuilt zone's uuid from an earlier
+    export, or a dropped state row's uuid) is re-linked onto the previous
+    carried record. CC GUI 0.6.9 also appends per-turn state rows (ai-title,
+    last-prompt, mode, atis-latch, queue-operation, api-request*, cost-state,
     file-history-snapshot) — carried state rows only bloat the file, so they
     are dropped here and duplicate ai-title rows collapse to the last one."""
-    out: list[str] = []
+    records: list[dict] = []
     try:
         text = Path(session_path).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return out
-    linked = False
+        return []
     for raw in text.split("\n"):  # not splitlines(): U+2028 is legal inside a JSON string
         if not raw.strip():
             continue
@@ -1280,11 +1283,19 @@ def carried_lines(session_path: str, parent: str | None) -> list[str]:
         rtype = rec.get("type")
         if rtype in CARRY_DROP_TYPES:
             continue  # ai-title included: the export appends a fresh one
-        if not linked and "parentUuid" in rec:
-            linked = True
-            rec["parentUuid"] = parent
-            raw = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
+        records.append(rec)
+    cut = {r.get("uuid") for r in records if isinstance(r.get("uuid"), str)}
+    out: list[str] = []
+    prev = parent
+    for rec in records:
+        if "parentUuid" in rec:
+            pu = rec.get("parentUuid")
+            if pu != parent and (not isinstance(pu, str) or pu not in cut):
+                rec["parentUuid"] = prev
+        raw = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
         out.append(raw + "\n")
+        if isinstance(rec.get("uuid"), str):
+            prev = rec["uuid"]
     return out
 
 
@@ -2335,6 +2346,51 @@ class Handler(BaseHTTPRequestHandler):
         # of the handler: the CLI calls above took minutes, and anything CC
         # GUI appended meanwhile lives only in the current file.
         cc_lines = carried_lines(str(out_path), lines[-1]["uuid"] if lines else None)
+        carried = [json.loads(x) for x in cc_lines if x.strip()]
+        # A re-export carries the CC continuation, which happened after the
+        # previous export, next to the rebuilt thread. Interleave it with the
+        # comments by timestamp: the session then reads in time order, and the
+        # newest comments stay at the end where the CC GUI opens its latest
+        # page. Keeping the whole carried zone after every comment pushed the
+        # newest comments into an earlier page, out of view.
+        head: list[dict] = []
+        comment_recs: list[dict] = []
+        tail: list[dict] = []
+        for rec in lines:
+            if is_comment_record(rec):
+                comment_recs.append(rec)
+            elif comment_recs:
+                tail.append(rec)
+            else:
+                head.append(rec)
+
+        def _ts_keys(recs: list[dict]) -> list[float]:
+            keys: list[float] = []
+            last = 0.0
+            for r in recs:
+                try:
+                    last = datetime.fromisoformat(
+                        str(r.get("timestamp") or "").replace("Z", "+00:00")
+                    ).timestamp()
+                except ValueError:
+                    pass
+                keys.append(last)
+            return keys
+
+        merged_items = [(k, 0, i, r) for i, (k, r) in enumerate(zip(_ts_keys(comment_recs), comment_recs))]
+        merged_items += [(k, 1, i, r) for i, (k, r) in enumerate(zip(_ts_keys(carried), carried))]
+        merged_items.sort(key=lambda x: (x[0], x[1], x[2]))
+        ordered = head + [r for _, _, _, r in merged_items] + tail
+        built_ids = {id(r) for r in lines}
+        prev_uuid: str | None = None
+        boundary_uuid: str | None = None
+        for rec in ordered:
+            rec["parentUuid"] = prev_uuid
+            if isinstance(rec.get("uuid"), str):
+                prev_uuid = rec["uuid"]
+                if id(rec) in built_ids:
+                    boundary_uuid = rec["uuid"]
+        cc_lines = []
         # CC GUI's history list titles a session customTitle > ai-title row >
         # first prompt; without one the seed line shows as the title. An
         # ai-title line appended here names the session after the issue
@@ -2353,7 +2409,7 @@ class Handler(BaseHTTPRequestHandler):
         # crash must not truncate the old one either.
         tmp_out = out_path.with_name(out_path.name + ".export-tmp")
         with open(tmp_out, "w", encoding="utf-8", newline="\n") as f:
-            for rec in lines:
+            for rec in ordered:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f.writelines(cc_lines)
         os.replace(tmp_out, out_path)
@@ -2368,8 +2424,8 @@ class Handler(BaseHTTPRequestHandler):
         with STATE_LOCK:
             state = load_state()
             state["cwd"] = cwd
-            if lines:
-                state.setdefault("session_boundaries", {})[str(out_path)] = lines[-1]["uuid"]
+            if boundary_uuid:
+                state.setdefault("session_boundaries", {})[str(out_path)] = boundary_uuid
             save_state(state)
         append_history({
             "kind": "export",

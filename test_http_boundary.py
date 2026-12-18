@@ -313,19 +313,26 @@ try:
             st, data, got = export(merged)
             recs = file_records()
             # Dedupe: the file already carries both instruction blocks, so this
-            # re-export injects none but keeps the carried ones — order is
-            # transcript, web comment, instructions, CC zone.
+            # re-export injects none but keeps the carried ones. Carried CC
+            # turns are interleaved with the comments by timestamp: the 10:00
+            # CC turn follows the 09:30 web comment, and the instruction blocks
+            # (written at the first export, later than the CC turns) close it.
             check("round trip: re-export keeps the CC turn and drops the echoed comments",
                   st == 200 and got[:5] == first[:5] and len(got) == 10
-                  and got[5] == web and got[6:8] == first[5:7]
-                  and got[-2:] == ["user:CC 追问", "assistant:CC 回答"]
-                  and "CC 回答" not in "\n".join(got[8:-2]), got)
+                  and got[5] == web
+                  and got[6:8] == ["user:CC 追问", "assistant:CC 回答"]
+                  and got[8:] == first[5:7]
+                  and sum(1 for g in got if g.startswith("user:[Multica 评论")) == 1, got)
             raw = path.read_text(encoding="utf-8").splitlines()
-            # The carried zone keeps the CC records verbatim and closes with
-            # exactly one ai-title row (state rows are dropped on carry).
+            # The carried CC records keep their contents (only the chain links
+            # are re-pointed) and the session closes with exactly one ai-title.
+            recs_by_uuid = {r.get("uuid"): r for r in recs}
             check("round trip: CC records keep their original lines",
-                  raw[-2] == cc_lines[1] and {k: v for k, v in json.loads(raw[-3]).items() if k != "parentUuid"}
-                  == {k: v for k, v in json.loads(cc_lines[0]).items() if k != "parentUuid"},
+                  {k: v for k, v in recs_by_uuid["cc-u1"].items() if k != "parentUuid"}
+                  == {k: v for k, v in json.loads(cc_lines[0]).items() if k != "parentUuid"}
+                  and {k: v for k, v in recs_by_uuid["cc-a1"].items() if k != "parentUuid"}
+                  == {k: v for k, v in json.loads(cc_lines[1]).items() if k != "parentUuid"}
+                  and sum(1 for r in recs if r.get("type") == "ai-title") == 1,
                   (raw[-3][:160], cc_lines[0][:160]))
             check("round trip: the CC turn chains onto the rebuilt history",
                   recs[-3]["parentUuid"] == recs[-4]["uuid"], (recs[-3].get("parentUuid"), recs[-4].get("uuid")))
@@ -343,7 +350,8 @@ try:
                   result.get("posted") == 1 and len(posted_cmds) == 2 and posted_cmds[-1].strip() == "CC 再问", result)
             st, _, got = export(dict(merged, agent_name="我的智能体"))
             check("round trip: a pinned re-export keeps the CC turns and the boundary",
-                  st == 200 and got[-3:] == ["user:CC 追问", "assistant:CC 回答", "user:CC 再问"], got)
+                  st == 200 and got[6:9] == ["user:CC 追问", "assistant:CC 回答", "user:CC 再问"]
+                  and got[9:] == first[5:7], got)
             # U+2028 ends a line for str.splitlines() but is legal inside a JSON string
             append_cc("cc-u3", "user", "第一行 第二行")
             st, _, _ = export(merged)
@@ -351,8 +359,9 @@ try:
             # The carried zone closes with exactly one ai-title row; the U+2028
             # record sits just above it.
             check("round trip: a CC record holding a Unicode line separator survives a re-export",
-                  st == 200 and tail[-2].get("uuid") == "cc-u3" and tail[-1].get("type") == "ai-title"
-                  and companion.record_text(tail[-2]) == "第一行 第二行", [t.get("uuid") or t.get("type") for t in tail[-4:]])
+                  st == 200 and tail[-1].get("type") == "ai-title"
+                  and any(t.get("uuid") == "cc-u3" and companion.record_text(t) == "第一行 第二行" for t in tail),
+                  [t.get("uuid") or t.get("type") for t in tail[-4:]])
         finally:
             companion.run_cli = own_run_cli
     finally:
