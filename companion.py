@@ -1096,6 +1096,9 @@ def scan_sessions(limit: int = 60) -> list[dict]:
             "mtime": datetime.fromtimestamp(_mtime(path))
             .strftime("%Y-%m-%d %H:%M"),
             "issue_hint": hint,
+            # True only when the seed line proves the bridge exported this
+            # session; a cwd-only hint is a guess from the project directory.
+            "bridge": bool(m),
             "issue_title": title,
         })
     return items

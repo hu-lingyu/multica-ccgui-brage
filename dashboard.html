@@ -1026,7 +1026,7 @@
   });
 
   function sessionLabel(s) {
-    return (s.issue_hint ? s.issue_hint + " · " : "（非桥接导出） · ") +
+    return (s.bridge && s.issue_hint ? s.issue_hint + " · " : "（非桥接导出） · ") +
       s.project + " · " + s.mtime;
   }
 
@@ -1034,7 +1034,7 @@
     var box = $("sessionDdItems");
     var f = (filter || "").trim().toLowerCase();
     var list = state.sessions.filter(function (s) {
-      if (!state.sessionIncludeRaw && !s.issue_hint && s.path !== state.sessionPath) return false;
+      if (!state.sessionIncludeRaw && !s.bridge && s.path !== state.sessionPath) return false;
       if (!f) return true;
       // 工单号可省略前缀：输入 1053 也命中 GLA-1053。
       var hay = (sessionLabel(s) + " " + (s.issue_title || "")).toLowerCase();
@@ -1057,7 +1057,7 @@
       var item = document.createElement("div");
       item.className = "issue-dd-item" +
         (s.path === state.sessionPath ? " on" : "");
-      item.innerHTML = '<span class="id">' + escapeHtml(s.issue_hint || "（非桥接导出）") + "</span>" +
+      item.innerHTML = '<span class="id">' + escapeHtml(s.bridge ? s.issue_hint : "（非桥接导出）") + "</span>" +
         '<span class="ttl">' + escapeHtml((s.issue_title ? s.issue_title + " · " : "") +
           s.project + " · " + s.mtime) + "</span>";
       item.title = s.path;
