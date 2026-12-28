@@ -604,15 +604,15 @@
     renderRuns();
     $("detail").hidden = false;
     $("exportOut").innerHTML = "";
-    $("messages").innerHTML = '<div class="empty">消息流加载中…</div>';
-    jfetch("/api/messages?run_id=" + encodeURIComponent(run.id) + "&issue_id=" + encodeURIComponent(run.issue_id || ""))
+    $("messages").innerHTML = '<div class="empty">评论加载中…</div>';
+    jfetch("/api/run-comments?issue_id=" + encodeURIComponent(run.issue_id || state.issueId || ""))
       .then(function (res) {
         if (!res.ok) {
-          $("messages").innerHTML = '<div class="empty">消息流加载失败：' + escapeHtml(res.error || "未知错误") +
+          $("messages").innerHTML = '<div class="empty">评论加载失败：' + escapeHtml(res.error || "未知错误") +
             ' — <a href="#" onclick="selectRun(state.selected);return false;">重试</a></div>';
           return;
         }
-        state.msgs = (res.data && res.data.messages) || [];
+        state.msgs = (res.data && res.data.comments) || [];
         state.counts[run.id] = state.msgs.length;
         state.page = 1;
         renderRuns();
@@ -624,62 +624,27 @@
     var box = $("messages");
     box.innerHTML = "";
     var msgs = state.msgs;
-    if (!msgs.length) { box.innerHTML = '<div class="empty">没有消息（运行可能还没开始或已清空）</div>'; updatePager(); return; }
-    // Multica streams agent thinking as many tiny chunks (a few characters
-    // each). Rendering them as separate messages made "消息 1/2/3" show
-    // fragments like "Another / started_3 / gate run…". Merge a contiguous
-    // run of thinking chunks into one message so the page shows real content.
-    var merged = [];
-    msgs.forEach(function (m) {
-      var last = merged[merged.length - 1];
-      if (m.type === "thinking" && last && last.type === "thinking") {
-        last.content = (last.content || "") + (m.content || "");
-      } else {
-        merged.push({
-          type: m.type,
-          content: m.content,
-          tool: m.tool,
-          input: m.input,
-          output: m.output
-        });
-      }
-    });
-    msgs = merged;
+    if (!msgs.length) { box.innerHTML = '<div class="empty">这个工单还没有评论</div>'; updatePager(); return; }
     var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
     if (state.page > pages) state.page = pages;
     var slice = msgs.slice((state.page - 1) * state.pageSize, state.page * state.pageSize);
-    slice.forEach(function (m, idx) {
+    slice.slice().reverse().forEach(function (m, idx) {
       var globalIdx = (state.page - 1) * state.pageSize + idx + 1;
       var div = document.createElement("div");
-      div.className = "msg " + m.type;
-      var tag = m.type === "tool_use" ? '<span class="tag tu">TOOL</span>'
-        : m.type === "tool_result" ? '<span class="tag tr">RESULT</span>'
-        : m.type === "thinking" ? '<span class="tag tx">THINK</span>'
-        : '<span class="tag tx">TEXT</span>';
+      var isAgent = m.author_type === "agent";
+      div.className = "msg " + (isAgent ? "assistant" : "user");
+      var tag = '<span class="tag ' + (isAgent ? "tu" : "tx") + '">' + (isAgent ? "AGENT" : "MEMBER") + '</span>';
       div.innerHTML = '<div class="tool-head">' + tag + '<b></b></div>';
       var headEl = div.querySelector(".tool-head b");
-      if (m.type === "tool_use") {
-        headEl.textContent = m.tool || "tool";
-        var pre = document.createElement("pre");
-        pre.textContent = JSON.stringify(m.input || {}, null, 2);
-        div.appendChild(pre);
-      } else if (m.type === "tool_result") {
-        headEl.textContent = "工具结果";
-        var pre2 = document.createElement("pre");
-        var out = typeof m.output === "string" ? m.output : JSON.stringify(m.output);
-        pre2.textContent = out.slice(0, 4000) + (out.length > 4000 ? " …" : "");
-        div.appendChild(pre2);
-      } else {
-        headEl.textContent = "消息 " + globalIdx;
-        var tx = document.createElement("div");
-        tx.className = "text";
-        var body = m.content || "";
-        if (body.length > 4000) {
-          body = body.slice(0, 4000) + " …";
-        }
-        tx.textContent = body;
-        div.appendChild(tx);
+      headEl.textContent = (m.author || "?") + " · " + shortTime(m.created_at);
+      var tx = document.createElement("div");
+      tx.className = "text";
+      var body = m.content || "";
+      if (body.length > 4000) {
+        body = body.slice(0, 4000) + " …";
       }
+      tx.textContent = body;
+      div.appendChild(tx);
       box.appendChild(div);
     });
     updatePager();

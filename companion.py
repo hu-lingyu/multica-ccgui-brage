@@ -2114,6 +2114,56 @@ class Handler(BaseHTTPRequestHandler):
                 messages = fetch_run_messages(cli, profile, workspace, run_id, issue_id)
                 self._json(200, {"messages": messages})
                 return
+            if parsed.path == "/api/run-comments":
+                # The run-messages stream is mostly thinking/tool noise and
+                # ends without the issue comments. The panel needs the real
+                # conversation (people and agent replies) to eyeball what the
+                # latest comments are before exporting.
+                issue_id = (params.get("issue_id") or [""])[0]
+                if not issue_id:
+                    self._json(400, {"error": "issue_id required"})
+                    return
+                cli = detect_cli()
+                profile = detect_profile(None)
+                workspace = detect_workspace(cli, profile)
+                try:
+                    # Resolve a short identifier (GLA-1080) to its UUID when the
+                    # panel only knows the identifier; UUID issues pass through.
+                    if not re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", issue_id):
+                        issue = fetch_issue(cli, profile, workspace, issue_id)
+                        issue_id = str(issue.get("id") or issue_id)
+                    comments = fetch_comments(cli, profile, workspace, issue_id)
+                except Exception as exc:
+                    self._json(502, {"error": f"comments fetch failed: {exc}"})
+                    return
+                try:
+                    member_names = fetch_member_names(cli, profile, workspace)
+                except Exception:
+                    member_names = {}
+                try:
+                    agents = fetch_agents(cli, profile, workspace)
+                except Exception:
+                    agents = {}
+                out = []
+                for c in comments:
+                    atype = c.get("author_type") or "unknown"
+                    aid = str(c.get("author_id") or "")
+                    if atype == "agent":
+                        who = str((agents.get(aid) or {}).get("name") or "agent")
+                    elif atype == "member":
+                        who = member_names.get(aid) or "member"
+                    else:
+                        who = atype
+                    out.append({
+                        "id": c.get("id"),
+                        "author": who,
+                        "author_type": atype,
+                        "created_at": c.get("created_at") or "",
+                        "content": c.get("content") or "",
+                    })
+                out.sort(key=lambda x: x.get("created_at") or "")
+                self._json(200, {"comments": out})
+                return
             if parsed.path == "/api/sessions":
                 self._json(200, {"sessions": scan_sessions()})
                 return
