@@ -625,6 +625,26 @@
     box.innerHTML = "";
     var msgs = state.msgs;
     if (!msgs.length) { box.innerHTML = '<div class="empty">没有消息（运行可能还没开始或已清空）</div>'; updatePager(); return; }
+    // Multica streams agent thinking as many tiny chunks (a few characters
+    // each). Rendering them as separate messages made "消息 1/2/3" show
+    // fragments like "Another / started_3 / gate run…". Merge a contiguous
+    // run of thinking chunks into one message so the page shows real content.
+    var merged = [];
+    msgs.forEach(function (m) {
+      var last = merged[merged.length - 1];
+      if (m.type === "thinking" && last && last.type === "thinking") {
+        last.content = (last.content || "") + (m.content || "");
+      } else {
+        merged.push({
+          type: m.type,
+          content: m.content,
+          tool: m.tool,
+          input: m.input,
+          output: m.output
+        });
+      }
+    });
+    msgs = merged;
     var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
     if (state.page > pages) state.page = pages;
     var slice = msgs.slice((state.page - 1) * state.pageSize, state.page * state.pageSize);
@@ -634,6 +654,7 @@
       div.className = "msg " + m.type;
       var tag = m.type === "tool_use" ? '<span class="tag tu">TOOL</span>'
         : m.type === "tool_result" ? '<span class="tag tr">RESULT</span>'
+        : m.type === "thinking" ? '<span class="tag tx">THINK</span>'
         : '<span class="tag tx">TEXT</span>';
       div.innerHTML = '<div class="tool-head">' + tag + '<b></b></div>';
       var headEl = div.querySelector(".tool-head b");
@@ -652,7 +673,11 @@
         headEl.textContent = "消息 " + globalIdx;
         var tx = document.createElement("div");
         tx.className = "text";
-        tx.textContent = m.content || "";
+        var body = m.content || "";
+        if (body.length > 4000) {
+          body = body.slice(0, 4000) + " …";
+        }
+        tx.textContent = body;
         div.appendChild(tx);
       }
       box.appendChild(div);
