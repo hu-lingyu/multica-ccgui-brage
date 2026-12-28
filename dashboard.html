@@ -605,10 +605,15 @@
     $("detail").hidden = false;
     $("exportOut").innerHTML = "";
     $("messages").innerHTML = '<div class="empty">消息加载中…</div>';
-    jfetch("/api/messages?run_id=" + encodeURIComponent(run.id) + "&issue_id=" + encodeURIComponent(run.issue_id || ""))
-      .then(function (res) {
+    // The run's own text replies plus the issue's comments: a run often has
+    // just one line, and the newest comment (e.g. a question posted just now)
+    // may not belong to any run — without it the panel cannot show "latest".
+    var jRun = jfetch("/api/messages?run_id=" + encodeURIComponent(run.id) + "&issue_id=" + encodeURIComponent(run.issue_id || ""));
+    var jCom = jfetch("/api/run-comments?issue_id=" + encodeURIComponent(run.issue_id || state.issueId || ""));
+    Promise.all([jRun, jCom]).then(function (results) {
+        var res = results[0], cres = results[1];
         if (!res.ok) {
-          $("messages").innerHTML = '<div class="empty">消息加载失败：' + escapeHtml(res.error || "未知错误") +
+          $("messages").innerHTML = '<div class="empty">消息加载失败：' + escapeHtml((res.data && res.data.error) || "未知错误") +
             ' — <a href="#" onclick="selectRun(state.selected);return false;">重试</a></div>';
           return;
         }
@@ -628,9 +633,22 @@
             last.content += body;
             lastTs = t;
           } else {
-            texts.push({ content: body, ts: m.created_at || "", created: t });
+            texts.push({ kind: "run", content: body, ts: m.created_at || "", created: t });
             lastTs = t;
           }
+        });
+        // Issue comments (people + agent replies) are shown too, labelled by
+        // author; they are what "latest activity" usually is.
+        var comments = (cres.ok && cres.data && cres.data.comments) || [];
+        comments.forEach(function (c) {
+          texts.push({
+            kind: "comment",
+            author: c.author || "?",
+            author_type: c.author_type || "",
+            content: c.content || "",
+            ts: c.created_at || "",
+            created: Date.parse(c.created_at || "") / 1000 || 0
+          });
         });
         // Newest reply first (sorted by time, not list order).
         texts.sort(function (a, b) { return b.created - a.created; });
@@ -655,11 +673,20 @@
     slice.forEach(function (m, idx) {
       var globalIdx = (state.page - 1) * state.pageSize + idx + 1;
       var div = document.createElement("div");
-      div.className = "msg assistant";
-      var tag = '<span class="tag tu">AGENT</span>';
+      var isComment = m.kind === "comment";
+      var isAgent = isComment && m.author_type === "agent";
+      div.className = "msg " + (isAgent ? "assistant" : "user");
+      var tag;
+      if (!isComment) tag = '<span class="tag tu">AGENT</span>';
+      else if (isAgent) tag = '<span class="tag tu">AGENT</span>';
+      else tag = '<span class="tag tr">MEMBER</span>';
       div.innerHTML = '<div class="tool-head">' + tag + '<b></b></div>';
       var headEl = div.querySelector(".tool-head b");
-      headEl.textContent = "运行文本 " + (msgs.length - globalIdx + 1) + " · " + shortTime(m.ts);
+      if (isComment) {
+        headEl.textContent = (m.author || "?") + " · " + shortTime(m.ts);
+      } else {
+        headEl.textContent = "运行文本 · " + shortTime(m.ts);
+      }
       var tx = document.createElement("div");
       tx.className = "text";
       var body = m.content || "";
