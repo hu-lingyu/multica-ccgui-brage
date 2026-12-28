@@ -613,6 +613,10 @@
           return;
         }
         state.msgs = (res.data && res.data.comments) || [];
+        // Newest comment first, so page 1 is the latest activity.
+        state.msgs = state.msgs.slice().sort(function (a, b) {
+          return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+        });
         state.counts[run.id] = state.msgs.length;
         state.page = 1;
         renderRuns();
@@ -628,7 +632,7 @@
     var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
     if (state.page > pages) state.page = pages;
     var slice = msgs.slice((state.page - 1) * state.pageSize, state.page * state.pageSize);
-    slice.slice().reverse().forEach(function (m, idx) {
+    slice.forEach(function (m, idx) {
       var globalIdx = (state.page - 1) * state.pageSize + idx + 1;
       var div = document.createElement("div");
       var isAgent = m.author_type === "agent";
