@@ -604,19 +604,39 @@
     renderRuns();
     $("detail").hidden = false;
     $("exportOut").innerHTML = "";
-    $("messages").innerHTML = '<div class="empty">评论加载中…</div>';
-    jfetch("/api/run-comments?issue_id=" + encodeURIComponent(run.issue_id || state.issueId || ""))
+    $("messages").innerHTML = '<div class="empty">消息加载中…</div>';
+    jfetch("/api/messages?run_id=" + encodeURIComponent(run.id) + "&issue_id=" + encodeURIComponent(run.issue_id || ""))
       .then(function (res) {
         if (!res.ok) {
-          $("messages").innerHTML = '<div class="empty">评论加载失败：' + escapeHtml(res.error || "未知错误") +
+          $("messages").innerHTML = '<div class="empty">消息加载失败：' + escapeHtml(res.error || "未知错误") +
             ' — <a href="#" onclick="selectRun(state.selected);return false;">重试</a></div>';
           return;
         }
-        state.msgs = (res.data && res.data.comments) || [];
-        // Newest comment first, so page 1 is the latest activity.
-        state.msgs = state.msgs.slice().sort(function (a, b) {
-          return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+        var raw = (res.data && res.data.messages) || [];
+        // Show only real conversation text (agent answers). Thinking/tool
+        // traffic is debugging detail and the run stream repeats it in chunks
+        // that may arrive up to ~2s apart; a 2s window merges one reply's
+        // pieces while keeping separate replies apart.
+        var texts = [];
+        var lastTs = 0;
+        raw.forEach(function (m) {
+          if (m.type !== "text") return;
+          var body = m.content || "";
+          var t = Date.parse(m.created_at || "") / 1000 || 0;
+          var last = texts[texts.length - 1];
+          if (last && t - lastTs <= 2.0) {
+            last.content += body;
+            lastTs = t;
+          } else {
+            texts.push({ content: body, ts: m.created_at || "", created: t });
+            lastTs = t;
+          }
         });
+        // Newest reply first (sorted by time, not list order).
+        texts.sort(function (a, b) { return b.created - a.created; });
+        state.msgs = texts;
+        // The run list shows text-reply count; label it so it is not read as
+        // the issue's comment count.
         state.counts[run.id] = state.msgs.length;
         state.page = 1;
         renderRuns();
@@ -628,19 +648,18 @@
     var box = $("messages");
     box.innerHTML = "";
     var msgs = state.msgs;
-    if (!msgs.length) { box.innerHTML = '<div class="empty">这个工单还没有评论</div>'; updatePager(); return; }
+    if (!msgs.length) { box.innerHTML = '<div class="empty">该次运行没有文本回复（纯门禁/工具运行可能没有）</div>'; updatePager(); return; }
     var pages = Math.max(1, Math.ceil(msgs.length / state.pageSize));
     if (state.page > pages) state.page = pages;
     var slice = msgs.slice((state.page - 1) * state.pageSize, state.page * state.pageSize);
     slice.forEach(function (m, idx) {
       var globalIdx = (state.page - 1) * state.pageSize + idx + 1;
       var div = document.createElement("div");
-      var isAgent = m.author_type === "agent";
-      div.className = "msg " + (isAgent ? "assistant" : "user");
-      var tag = '<span class="tag ' + (isAgent ? "tu" : "tx") + '">' + (isAgent ? "AGENT" : "MEMBER") + '</span>';
+      div.className = "msg assistant";
+      var tag = '<span class="tag tu">AGENT</span>';
       div.innerHTML = '<div class="tool-head">' + tag + '<b></b></div>';
       var headEl = div.querySelector(".tool-head b");
-      headEl.textContent = (m.author || "?") + " · " + shortTime(m.created_at);
+      headEl.textContent = "运行文本 " + (msgs.length - globalIdx + 1) + " · " + shortTime(m.ts);
       var tx = document.createElement("div");
       tx.className = "text";
       var body = m.content || "";
